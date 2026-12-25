@@ -14,7 +14,6 @@ import {
   Param,
   Post,
   UploadedFile,
-  UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -51,7 +50,6 @@ import {
   baiduRootOf,
   normalizeManagedDir,
 } from "../baidu/baidu-paths.js";
-import { AdminGuard } from "../common/admin.guard.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 import type { Env } from "../config/env.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -80,7 +78,6 @@ const uploadStorage = diskStorage({
 
 /** 百度网盘母版同步：状态、手动扫描、全量推送、托管文件、直接管理。 */
 @Controller("admin/netdisk")
-@UseGuards(AdminGuard)
 export class NetdiskController {
   constructor(
     private readonly prisma: PrismaService,

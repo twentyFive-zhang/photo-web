@@ -7,8 +7,6 @@ import {
   Post,
   Query,
   Redirect,
-  Req,
-  UseGuards,
 } from "@nestjs/common";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ConfigService } from "@nestjs/config";
@@ -16,8 +14,6 @@ import type {
   BaiduConnectionStatus,
   BaiduDirectoryListing,
 } from "@photo/shared";
-import type { SessionRequest } from "../common/admin.guard.js";
-import { AdminGuard } from "../common/admin.guard.js";
 import type { Env } from "../config/env.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduApiError, BaiduApiService } from "./baidu-api.service.js";
@@ -26,9 +22,14 @@ import { BaiduCredentialService } from "./baidu-credential.service.js";
 import { toBaiduDirectoryListing } from "./baidu-mapper.js";
 import { baiduRootOf } from "./baidu-paths.js";
 
+/** 百度 OAuth state 有效期：10 分钟。 */
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
 @Controller("admin/baidu")
-@UseGuards(AdminGuard)
 export class BaiduController {
+  /** 进程内待校验的 OAuth state → 签发时间（毫秒）。 */
+  private readonly oauthStates = new Map<string, number>();
+
   constructor(
     private readonly baiduApi: BaiduApiService,
     private readonly credentials: BaiduCredentialService,
@@ -45,15 +46,19 @@ export class BaiduController {
     return this.credentials.getStatus();
   }
 
-  /** 302 到百度授权页；state 存 session 防 CSRF，callback 校验。 */
+  /**
+   * 302 到百度授权页；state 暂存进程内 Map 防 CSRF，10 分钟过期，callback 校验后即删。
+   */
   @Get("authorize")
   @Redirect()
-  async authorize(@Req() request: SessionRequest): Promise<{ url: string }> {
+  async authorize(): Promise<{ url: string }> {
     if (!this.baiduApi.isAppConfigured()) {
       throw new BadRequestException("未配置百度应用（BAIDU_APP_KEY 等）");
     }
+    const now = Date.now();
+    this.deleteExpiredStates(now);
     const state = randomBytes(16).toString("hex");
-    request.session.baiduOAuthState = state;
+    this.oauthStates.set(state, now);
     return { url: this.baiduApi.authorizeUrl(state) };
   }
 
@@ -61,15 +66,25 @@ export class BaiduController {
   @Get("callback")
   @Redirect()
   async callback(
-    @Req() request: SessionRequest,
     @Query("code") code?: string,
     @Query("state") state?: string,
   ): Promise<{ url: string }> {
     const adminUrl = this.config.get("ADMIN_URL", { infer: true });
-    if (!code || !state || state !== request.session.baiduOAuthState) {
+    const now = Date.now();
+    const issuedAt = state ? this.oauthStates.get(state) : undefined;
+    if (state) {
+      this.oauthStates.delete(state);
+    }
+    this.deleteExpiredStates(now);
+
+    if (
+      !code ||
+      !state ||
+      issuedAt === undefined ||
+      now - issuedAt > OAUTH_STATE_TTL_MS
+    ) {
       throw new BadRequestException("授权回调参数无效（state 校验失败）");
     }
-    delete request.session.baiduOAuthState;
 
     const token = await this.baiduApi.exchangeToken(code);
     await this.baiduApi.uinfo(token.access_token);
@@ -107,6 +122,16 @@ export class BaiduController {
     }
     return toBaiduDirectoryListing(dir, page, response);
   }
+
+  /** 清理已过期的 OAuth state，避免未回调的授权请求在进程内累积。 */
+  private deleteExpiredStates(now: number): void {
+    for (const [state, issuedAt] of this.oauthStates) {
+      if (now - issuedAt > OAUTH_STATE_TTL_MS) {
+        this.oauthStates.delete(state);
+      }
+    }
+  }
+
   /** 归一化浏览目录：空 → 浏览根；越出 /apps 一律拒到边界。 */
   private normalizeDir(raw?: string): string {
     const dir = raw?.trim();

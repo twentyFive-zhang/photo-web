@@ -17,8 +17,8 @@ import { copyText } from "@/lib/clipboard";
 /**
  * 二维码里用的前台地址：
  * 1. 优先 VITE_PUBLIC_BASE_URL（生产环境配 https://jiangliuer.com）；
- * 2. 未设置时用当前 admin 的 hostname 拼 web 端口 —— dev 用局域网 IP 打开
- *    后台即可生成手机可扫的局域网码。
+ * 2. 未设置时用当前访问的 hostname 拼 web 端口（dev 需显式 `vite --host`
+ *    后经局域网 IP 打开后台，才能生成手机可扫的局域网码）。
  */
 function webBaseUrl(): string {
   const configured = import.meta.env.VITE_PUBLIC_BASE_URL;
@@ -33,15 +33,6 @@ function downloadDataUrl(dataUrl: string, filename: string) {
   link.href = dataUrl;
   link.download = filename;
   link.click();
-}
-
-/** 二维码里用的后台地址：优先 VITE_PUBLIC_ADMIN_BASE_URL，否则当前 hostname 拼 dev 端口。 */
-export function adminBaseUrl(): string {
-  const configured = import.meta.env.VITE_PUBLIC_ADMIN_BASE_URL;
-  if (configured) {
-    return configured.replace(/\/+$/, "");
-  }
-  return `http://${window.location.hostname}:5173/admin`;
 }
 
 function QrCard({
@@ -165,31 +156,6 @@ export function QrDialog({
             url={shareUrl}
           />
         </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** "手机管理"弹窗：扫码在手机上打开后台。 */
-export function AdminQrDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent className="max-w-sm">
-        <DialogHeader>
-          <DialogTitle>手机管理</DialogTitle>
-          <DialogDescription>扫码在手机上打开后台管理。</DialogDescription>
-        </DialogHeader>
-        <QrCard
-          filename="admin-qr.png"
-          label="后台管理地址"
-          url={`${adminBaseUrl()}/`}
-        />
       </DialogContent>
     </Dialog>
   );

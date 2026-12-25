@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { visibilitySchema } from "./auth.js";
 import { photoSchema } from "./photo.js";
+
+export const visibilitySchema = z.enum(["PUBLIC", "UNLISTED"]);
+export type Visibility = z.infer<typeof visibilitySchema>;
 
 /** 照片摘要（用于专辑封面 / 列表缩略信息）。 */
 export const photoSummarySchema = z.object({

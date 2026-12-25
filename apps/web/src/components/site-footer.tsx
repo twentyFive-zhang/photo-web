@@ -9,6 +9,15 @@ export async function SiteFooter() {
       <div className="mx-auto flex max-w-6xl flex-col gap-3 px-6 py-8 text-sm text-neutral-500 sm:flex-row sm:items-center sm:justify-between">
         <p>
           © {year} {settings.siteName}
+          {" · "}
+          <a
+            className="transition-colors hover:text-neutral-300"
+            href="https://beian.miit.gov.cn/"
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            浙ICP备2026113732号
+          </a>
         </p>
         {settings.socialLinks.length > 0 && (
           <div className="flex gap-4">

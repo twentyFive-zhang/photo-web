@@ -1,21 +1,11 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Put,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Delete, Get, Param, Put } from "@nestjs/common";
 import type { FeaturedItem, SetFeaturedInput } from "@photo/shared";
 import { setFeaturedInputSchema } from "@photo/shared";
-import { AdminGuard } from "../common/admin.guard.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { FeaturedService } from "./featured.service.js";
 
 @Controller("admin/featured")
-@UseGuards(AdminGuard)
 export class FeaturedController {
   constructor(private readonly featuredService: FeaturedService) {}
 

@@ -4,17 +4,14 @@ import {
 } from "@asteasolutions/zod-to-openapi";
 import {
   addAlbumPhotosInputSchema,
-  adminSchema,
   albumSchema,
   apiHealthSchema,
   baiduConnectionStatusSchema,
   baiduDirectoryListingSchema,
-  changePasswordInputSchema,
   createAlbumInputSchema,
   createBaiduImportInputSchema,
   featuredItemSchema,
   importJobSchema,
-  loginInputSchema,
   netdiskManagedFilesSchema,
   netdiskScanTriggeredSchema,
   netdiskStatusSchema,
@@ -43,7 +40,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
   const registry = new OpenAPIRegistry();
 
   const healthSchema = apiHealthSchema.meta({ id: "ApiHealth" });
-  const admin = adminSchema.meta({ id: "Admin" });
   const album = albumSchema.meta({ id: "Album" });
   const photo = photoSchema.meta({ id: "Photo" });
   const tag = tagSchema.meta({ id: "Tag" });
@@ -60,13 +56,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     id: "PublicSiteSetting",
   });
 
-  registry.registerComponent("securitySchemes", "sessionCookie", {
-    type: "apiKey",
-    in: "cookie",
-    name: "photo.sid",
-    description: "管理员 session cookie（POST /api/auth/login 获取）",
-  });
-
   const json = (schema: unknown) => ({
     "application/json": { schema: schema as never },
   });
@@ -76,7 +65,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
   const noContent = (description = "成功") => ({
     204: { description },
   });
-  const security = [{ sessionCookie: [] }];
 
   // ---------- system ----------
   registry.registerPath({
@@ -87,89 +75,12 @@ export function buildOpenApiDocument(): OpenApiDocument {
     responses: ok(healthSchema, "API 正常"),
   });
 
-  // ---------- auth ----------
-  registry.registerPath({
-    method: "get",
-    path: "/api/auth/login",
-    summary: "统一登录：302 跳身份源（Authentik）authorize",
-    tags: ["auth"],
-    responses: {
-      302: { description: "跳转身份源登录页" },
-      503: { description: "统一登录未配置或身份源不可达" },
-    },
-  });
-  registry.registerPath({
-    method: "get",
-    path: "/api/auth/callback",
-    summary:
-      "OIDC 回调：校验 state/nonce/PKCE → 建号或映射 → 写 session → 跳回后台",
-    tags: ["auth"],
-    request: {
-      query: z.object({
-        code: z.string().optional(),
-        state: z.string().optional(),
-        error: z.string().optional(),
-        error_description: z.string().optional(),
-      }),
-    },
-    responses: {
-      302: { description: "登录成功，跳回后台" },
-      401: { description: "state/nonce/PKCE 校验失败或不在准入组" },
-      403: { description: "不在后台准入组" },
-      502: { description: "身份源不可达（fail-closed）" },
-    },
-  });
-  registry.registerPath({
-    method: "post",
-    path: "/api/auth/login",
-    summary:
-      "break-glass 应急登录（仅本地应急账号；统一登录走 GET /api/auth/login）",
-    tags: ["auth"],
-    request: { body: { content: json(loginInputSchema) } },
-    responses: {
-      ...ok(admin, "登录成功，设置 session cookie"),
-      401: { description: "用户名或密码错误，或该账号为统一登录账号" },
-      429: { description: "触发限流" },
-    },
-  });
-  registry.registerPath({
-    method: "post",
-    path: "/api/auth/logout",
-    summary: "登出",
-    tags: ["auth"],
-    security,
-    responses: noContent(),
-  });
-  registry.registerPath({
-    method: "get",
-    path: "/api/auth/me",
-    summary: "当前登录管理员",
-    tags: ["auth"],
-    security,
-    responses: { ...ok(admin, "当前管理员"), 401: { description: "未登录" } },
-  });
-  registry.registerPath({
-    method: "patch",
-    path: "/api/auth/password",
-    summary:
-      "修改密码（仅 break-glass 本地账号；统一登录账号密码由身份源管理）",
-    tags: ["auth"],
-    security,
-    request: { body: { content: json(changePasswordInputSchema) } },
-    responses: {
-      ...noContent(),
-      401: { description: "当前密码错误" },
-      403: { description: "统一登录账号不支持本地改密" },
-    },
-  });
-
   // ---------- albums ----------
   registry.registerPath({
     method: "get",
     path: "/api/admin/albums",
     summary: "专辑列表（含生效封面与照片数）",
     tags: ["albums"],
-    security,
     responses: ok(z.array(album), "专辑列表"),
   });
   registry.registerPath({
@@ -177,7 +88,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums",
     summary: "创建专辑（默认仅链接可见）",
     tags: ["albums"],
-    security,
     request: { body: { content: json(createAlbumInputSchema) } },
     responses: ok(album, "已创建"),
   });
@@ -186,7 +96,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}",
     summary: "专辑详情",
     tags: ["albums"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: { ...ok(album, "专辑"), 404: { description: "不存在" } },
   });
@@ -195,7 +104,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}",
     summary: "更新专辑（visibility/封面/标题/描述；首次公开记录 publishedAt）",
     tags: ["albums"],
-    security,
     request: {
       params: z.object({ id: z.string() }),
       body: { content: json(updateAlbumInputSchema) },
@@ -207,7 +115,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}",
     summary: "删除专辑（站内下架：成员关系级联，照片保留在照片库，网盘零调用）",
     tags: ["albums"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: { ...noContent(), 404: { description: "不存在" } },
   });
@@ -216,7 +123,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}/share-token",
     summary: "轮换分享 token，旧链接立即失效",
     tags: ["albums"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: { ...ok(album, "已轮换"), 404: { description: "不存在" } },
   });
@@ -225,7 +131,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}/photos",
     summary: "专辑成员照片（按成员关系 sortOrder 输出）",
     tags: ["albums"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: {
       ...ok(z.array(photo), "照片列表"),
@@ -237,7 +142,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}/photos",
     summary: "挑图入专辑（追加到末尾；已是成员的照片自动忽略）",
     tags: ["albums"],
-    security,
     request: {
       params: z.object({ id: z.string() }),
       body: { content: json(addAlbumPhotosInputSchema) },
@@ -249,7 +153,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}/photos/remove",
     summary: "移出成员（只拆成员关系，照片保留在照片库）",
     tags: ["albums"],
-    security,
     request: {
       params: z.object({ id: z.string() }),
       body: { content: json(removeAlbumPhotosInputSchema) },
@@ -261,7 +164,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/albums/{id}/photos/reorder",
     summary: "重排专辑成员顺序（传入全部成员照片 id 的目标顺序）",
     tags: ["albums"],
-    security,
     request: {
       params: z.object({ id: z.string() }),
       body: { content: json(reorderPhotosInputSchema) },
@@ -327,7 +229,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     summary:
       "照片库全量列表（专辑编辑挑图弹窗用，新照片在前；rendition 仅返回 THUMB）",
     tags: ["photos"],
-    security,
     responses: ok(z.array(photo), "照片列表"),
   });
   registry.registerPath({
@@ -336,7 +237,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     summary:
       "本地上传照片到照片库（multipart，字段 file；JPEG/PNG/WebP ≤50MB；不进任何专辑）",
     tags: ["photos"],
-    security,
     request: {
       body: {
         content: {
@@ -357,7 +257,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/photos/{id}",
     summary: "照片详情（含 renditions、标签与所属专辑）",
     tags: ["photos"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: { ...ok(photo, "照片"), 404: { description: "不存在" } },
   });
@@ -366,7 +265,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/photos/{id}",
     summary: "更新照片标题/说明",
     tags: ["photos"],
-    security,
     request: {
       params: z.object({ id: z.string() }),
       body: { content: json(updatePhotoInputSchema) },
@@ -378,7 +276,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/photos/{id}",
     summary: "删除照片（移除索引；网盘文件原地保留并回到待导入状态）",
     tags: ["photos"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: { ...noContent(), 404: { description: "不存在" } },
   });
@@ -387,7 +284,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/photos/{id}/tags",
     summary: "全量替换照片标签（name 自动规范化：trim/空白合并/小写去重）",
     tags: ["photos"],
-    security,
     request: {
       params: z.object({ id: z.string() }),
       body: { content: json(setPhotoTagsInputSchema) },
@@ -399,7 +295,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/photos/batch-delete",
     summary: "批量删除照片（移除索引；网盘文件原地保留）",
     tags: ["photos"],
-    security,
     request: {
       body: { content: json(z.object({ photoIds: z.array(z.string()) })) },
     },
@@ -412,7 +307,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/tags",
     summary: "标签列表（按照片数降序）",
     tags: ["tags"],
-    security,
     responses: ok(z.array(tag), "标签列表"),
   });
   registry.registerPath({
@@ -420,7 +314,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/tags/{id}",
     summary: "删除标签（自动从所有照片摘除）",
     tags: ["tags"],
-    security,
     request: { params: z.object({ id: z.string() }) },
     responses: { ...noContent(), 404: { description: "不存在" } },
   });
@@ -431,7 +324,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/featured",
     summary: "精选列表（人工排序）",
     tags: ["featured"],
-    security,
     responses: ok(z.array(featuredItem), "精选列表"),
   });
   registry.registerPath({
@@ -439,7 +331,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/featured",
     summary: "全量替换精选列表（空数组 = 清空）",
     tags: ["featured"],
-    security,
     request: { body: { content: json(setFeaturedInputSchema) } },
     responses: ok(z.array(featuredItem), "替换后的精选列表"),
   });
@@ -448,7 +339,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/featured/{photoId}",
     summary: "从精选移除一张照片",
     tags: ["featured"],
-    security,
     request: { params: z.object({ photoId: z.string() }) },
     responses: { ...noContent(), 404: { description: "不在精选中" } },
   });
@@ -459,7 +349,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/settings",
     summary: "站点设置（单例，自动初始化）",
     tags: ["settings"],
-    security,
     responses: ok(siteSetting, "站点设置"),
   });
   registry.registerPath({
@@ -467,7 +356,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/settings",
     summary: "更新站点设置（部分更新；contactEmail 空串视为清除）",
     tags: ["settings"],
-    security,
     request: { body: { content: json(updateSiteSettingInputSchema) } },
     responses: ok(siteSetting, "已更新"),
   });
@@ -490,7 +378,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/baidu/status",
     summary: "百度网盘连接状态（不含 token 本体）",
     tags: ["baidu"],
-    security,
     responses: ok(baiduStatus, "连接状态"),
   });
   registry.registerPath({
@@ -498,7 +385,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/baidu/authorize",
     summary: "发起百度 OAuth 授权（302 到百度授权页）",
     tags: ["baidu"],
-    security,
     responses: {
       302: { description: "跳转百度授权页" },
       400: { description: "未配置百度应用" },
@@ -522,7 +408,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/baidu/disconnect",
     summary: "断开百度网盘授权（删除凭证）",
     tags: ["baidu"],
-    security,
     responses: noContent(),
   });
   registry.registerPath({
@@ -530,7 +415,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/baidu/files",
     summary: "浏览网盘目录（分页，根路径限定 /apps）",
     tags: ["baidu"],
-    security,
     request: { query: baiduParams },
     responses: {
       ...ok(baiduListing, "目录内容"),
@@ -544,7 +428,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     summary:
       "创建网盘导入任务（文件夹同步展开，图片过滤，单任务 ≤500 张；只登记为照片，可选附带 albumId 导入成功自动纳入该专辑）",
     tags: ["import"],
-    security,
     request: { body: { content: json(createBaiduImportInputSchema) } },
     responses: {
       ...ok(importJob, "已创建的导入任务"),
@@ -556,7 +439,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/imports",
     summary: "最近的导入任务（进度横幅轮询用）",
     tags: ["import"],
-    security,
     request: { query: z.object({ take: z.string().optional() }) },
     responses: ok(z.array(importJob), "任务列表"),
   });
@@ -565,7 +447,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/imports/{jobId}",
     summary: "导入任务详情（含条目与失败原因）",
     tags: ["import"],
-    security,
     request: { params: z.object({ jobId: z.string() }) },
     responses: { ...ok(importJob, "导入任务"), 404: { description: "不存在" } },
   });
@@ -574,7 +455,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/imports/{jobId}/retry",
     summary: "重试失败条目（重置为 PENDING 后重新入队）",
     tags: ["import"],
-    security,
     request: { params: z.object({ jobId: z.string() }) },
     responses: {
       ...ok(importJob, "重试后的任务"),
@@ -590,7 +470,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/netdisk/status",
     summary: "网盘同步状态（连接、开关、进度、推送失败、扫描报告）",
     tags: ["netdisk"],
-    security,
     responses: ok(netdiskStatus, "同步状态"),
   });
   registry.registerPath({
@@ -598,7 +477,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/netdisk/synced-fsids",
     summary: "站内已导入照片的网盘 fsid 集合（浏览页对照标注用）",
     tags: ["netdisk"],
-    security,
     responses: ok(z.object({ fsids: z.array(z.string()) }), "fsid 列表"),
   });
   registry.registerPath({
@@ -607,7 +485,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     summary:
       "手动触发下行扫描（发现待导入文件 + 按 fsId 刷新路径缓存 + 母本丢失告警；不建专辑不自动导入）",
     tags: ["netdisk"],
-    security,
     responses: {
       ...ok(netdiskScanTriggeredSchema, "已入队"),
       400: { description: "未连接百度网盘" },
@@ -620,7 +497,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     summary:
       "全量推送：所有未同步照片入队上行（增量推送自动进行，此为存量回填）",
     tags: ["netdisk"],
-    security,
     responses: {
       ...ok(z.object({ queued: z.number() }), "已入队数量"),
       400: { description: "未连接百度网盘" },
@@ -632,7 +508,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     path: "/api/admin/netdisk/managed",
     summary: "托管文件清单（ADR 0004 直接上传通道的登记，扫描跳过依据）",
     tags: ["netdisk"],
-    security,
     responses: {
       ...ok(netdiskManagedFilesSchema, "托管条目列表"),
     },
@@ -643,7 +518,6 @@ export function buildOpenApiDocument(): OpenApiDocument {
     summary:
       "解除托管：按网盘路径移除登记，文件回到待导入状态（可再导入为照片）",
     tags: ["netdisk"],
-    security,
     request: {
       body: {
         content: { "application/json": { schema: netdiskUnmanageInputSchema } },
@@ -662,6 +536,5 @@ export function buildOpenApiDocument(): OpenApiDocument {
       description: "Personal photography portfolio API",
     },
     servers: [{ url: "/" }],
-    security: security as never,
   });
 }
