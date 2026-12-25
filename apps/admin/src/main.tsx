@@ -12,8 +12,6 @@ import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
 import { AlbumDetailPage } from "./features/albums/album-detail-page";
 import { AlbumsPage } from "./features/albums/albums-page";
-import { GlassLoginPage } from "./features/auth/glass-login-page";
-import { LoginPage, RequireAuth } from "./features/auth/login-page";
 import { FeaturedPage } from "./features/featured/featured-page";
 import { NetdiskPage } from "./features/netdisk/netdisk-page";
 import { SettingsPage } from "./features/settings/settings-page";
@@ -31,73 +29,38 @@ const indexRoute = createRoute({
   component: () => <Navigate to="/albums" />,
 });
 
-const loginRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/login",
-  component: LoginPage,
-});
-
-// break-glass 应急登录（隐蔽入口，不在界面放链接）
-const glassLoginRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/login/glass",
-  component: GlassLoginPage,
-});
-
 const albumsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/albums",
-  component: () => (
-    <RequireAuth>
-      <AlbumsPage />
-    </RequireAuth>
-  ),
+  component: AlbumsPage,
 });
 
 const albumDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/albums/$albumId",
-  component: () => (
-    <RequireAuth>
-      <AlbumDetailPage />
-    </RequireAuth>
-  ),
+  component: AlbumDetailPage,
 });
 
 const featuredRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/featured",
-  component: () => (
-    <RequireAuth>
-      <FeaturedPage />
-    </RequireAuth>
-  ),
+  component: FeaturedPage,
 });
 
 const netdiskRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/netdisk",
-  component: () => (
-    <RequireAuth>
-      <NetdiskPage />
-    </RequireAuth>
-  ),
+  component: NetdiskPage,
 });
 
 const settingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/settings",
-  component: () => (
-    <RequireAuth>
-      <SettingsPage />
-    </RequireAuth>
-  ),
+  component: SettingsPage,
 });
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
-  loginRoute,
-  glassLoginRoute,
   albumsRoute,
   albumDetailRoute,
   featuredRoute,

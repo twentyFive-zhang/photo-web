@@ -11,7 +11,6 @@ import {
   Post,
   Put,
   UploadedFile,
-  UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
@@ -26,13 +25,11 @@ import {
   setPhotoTagsInputSchema,
   updatePhotoInputSchema,
 } from "@photo/shared";
-import { AdminGuard } from "../common/admin.guard.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PhotoService } from "./photo.service.js";
 
 @Controller("admin/photos")
-@UseGuards(AdminGuard)
 export class PhotoController {
   constructor(private readonly photoService: PhotoService) {}
 

@@ -17,17 +17,20 @@ export default defineConfig({
     },
   },
   server: {
-    // 暴露到局域网，手机扫码直接访问后台
-    host: true,
+    // 默认只绑本机回环（dev 不暴露局域网）；需要 LAN 访问时显式 `vite --host`
+    host: "127.0.0.1",
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://localhost:3001",
+        target: "http://127.0.0.1:3001",
         changeOrigin: true,
+        // 透传原始 Host 到 X-Forwarded-Host，供 API 同源 CSRF 校验（含 --host 局域网）
+        xfwd: true,
       },
       "/media": {
-        target: "http://localhost:3001",
+        target: "http://127.0.0.1:3001",
         changeOrigin: true,
+        xfwd: true,
       },
     },
   },

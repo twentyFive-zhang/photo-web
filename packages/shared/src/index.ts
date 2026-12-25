@@ -7,6 +7,7 @@ export type {
   RemoveAlbumPhotosInput,
   ReorderPhotosInput,
   UpdateAlbumInput,
+  Visibility,
 } from "./album.js";
 export {
   addAlbumPhotosInputSchema,
@@ -17,19 +18,8 @@ export {
   removeAlbumPhotosInputSchema,
   reorderPhotosInputSchema,
   updateAlbumInputSchema,
-} from "./album.js";
-export type {
-  Admin,
-  ChangePasswordInput,
-  LoginInput,
-  Visibility,
-} from "./auth.js";
-export {
-  adminSchema,
-  changePasswordInputSchema,
-  loginInputSchema,
   visibilitySchema,
-} from "./auth.js";
+} from "./album.js";
 export type {
   FeaturedItem,
   SetFeaturedInput,

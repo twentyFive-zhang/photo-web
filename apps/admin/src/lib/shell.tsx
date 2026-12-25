@@ -1,35 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
-import {
-  Cloud,
-  FolderOpen,
-  LogOut,
-  Settings,
-  Smartphone,
-  Star,
-} from "lucide-react";
-import { type ReactNode, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { AdminQrDialog } from "@/features/albums/qr-dialog";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Cloud, FolderOpen, Settings, Star } from "lucide-react";
+import type { ReactNode } from "react";
 import { apiFetch } from "./api";
 
-export function useLogoutMutation() {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: () => apiFetch<void>("/auth/logout", { method: "POST" }),
-    onSuccess: () => {
-      queryClient.clear();
-      navigate({ to: "/login" });
-    },
-  });
-}
-
-/** 后台页骨架：顶部导航（专辑 / 精选 / 设置）+ 手机管理 + 登出。 */
+/** 后台页骨架：顶部导航（专辑 / 精选 / 网盘 / 站点设置）。 */
 export function AdminShell({ children }: { children: ReactNode }) {
-  const logout = useLogoutMutation();
-  const [showPhoneQr, setShowPhoneQr] = useState(false);
-
   return (
     <div className="min-h-screen">
       <header className="border-b border-neutral-800">
@@ -64,29 +40,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
               站点设置
             </Link>
           </nav>
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={() => setShowPhoneQr(true)}
-              type="button"
-              variant="ghost"
-            >
-              <Smartphone size={15} />
-              手机管理
-            </Button>
-            <Button
-              disabled={logout.isPending}
-              onClick={() => logout.mutate()}
-              type="button"
-              variant="ghost"
-            >
-              <LogOut size={15} />
-              退出登录
-            </Button>
-          </div>
         </div>
       </header>
       {children}
-      <AdminQrDialog onOpenChange={setShowPhoneQr} open={showPhoneQr} />
     </div>
   );
 }
