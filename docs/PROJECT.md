@@ -4,7 +4,7 @@
 > 基线提交：`e1324a2 chore: scaffold photo-web monorepo`
 > 当前阶段：M1-M4 完成；M4 后体验增强（二维码/手机端/UX）完成；准备进入 M5
 > **2026-11-22 存储模型修订**：网盘为母版唯一权威存储、本地只存 thumb(400)+display(1600) 两档变体（large 档移除），见 [ADR 0005](./adr/0005-netdisk-as-authoritative-master-store.md)；下文涉及「原件落发布库 / 三档展示图」的旧描述以该 ADR 为准。
-> **2026-12-25 后台零登录（JIANGLIUER-498）**：后台（admin SPA + `/api/admin/*`）移除全部登录/会话/鉴权（OIDC、密码登录、`Admin` 表、`AdminGuard`、express-session 均已删除）；访问边界由 VPS Caddy 承担——公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达，公网仅 `GET /api/admin/baidu/callback` 精确豁免。同时移除后台「手机管理」二维码（后台无公网地址）；`/api/admin/*` 写请求增加 Origin 白名单 CSRF 校验，admin dev server 与非生产 API 监听默认只绑 `127.0.0.1`。
+> **2026-12-25 后台零登录（JIANGLIUER-498）**：后台（admin SPA + `/api/admin/*`）移除全部登录/会话/鉴权（OIDC、密码登录、`Admin` 表、`AdminGuard`、express-session 均已删除）；访问边界由 VPS Caddy 承担——公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达，公网仅 `GET /api/admin/baidu/callback` 精确豁免。同时移除后台「手机管理」二维码（后台无公网地址）；`/api/admin/*` 写请求带 Origin 时按白名单或同源 host（`X-Forwarded-Host`/`Host`，hostname 限回环/非生产内网）校验（无 Origin 放行），admin dev server 与非生产 API 监听默认只绑 `127.0.0.1`。
 
 ## 1. 项目目标
 
@@ -68,7 +68,7 @@
 - 校验：Zod 4.6.7；`packages/shared` 为契约；NestJS 使用自定义 `ZodValidationPipe`；不用 class-validator / nestjs-zod。
 - Swagger：`@asteasolutions/zod-to-openapi` 9 + `swagger-ui-express`；OpenAPI 3.1；`/api/docs`；生产环境 Basic Auth。
 - 共享 schema 生成 OpenAPI 时使用 `.meta({ id: "SchemaName" })`；不要依赖 `extendZodWithOpenApi` + `.openapi()`，因为 shared 的 Zod 实例原型和 API 的 `z` 实例不一致，`openapi` 方法可能不存在。
-- 后台访问控制：零登录（无认证 / 无会话 / 无鉴权）；访问边界由 VPS Caddy 回环隧道承担（公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达；公网仅 `GET /api/admin/baidu/callback` 精确豁免）；`/api/admin/*` 非 GET/HEAD 请求带 Origin 时按白名单校验（无 Origin 放行）；`@nestjs/throttler` 全局限流；不用 Passport/JWT。
+- 后台访问控制：零登录（无认证 / 无会话 / 无鉴权）；访问边界由 VPS Caddy 回环隧道承担（公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达；公网仅 `GET /api/admin/baidu/callback` 精确豁免）；`/api/admin/*` 非 GET/HEAD 请求带 Origin 时按白名单或同源 host（`X-Forwarded-Host`/`Host`，hostname 限回环/非生产内网）校验（无 Origin 放行）；`@nestjs/throttler` 全局限流；不用 Passport/JWT。
 - 队列：BullMQ + Redis；独立 worker 容器；导入任务。
 - 图片：Sharp 生成 400/1600/2560 三档 WebP + JPEG；exifr 提取 EXIF；公开图去元数据；GPS 不落库。
 - 存储：`StorageService` 抽象；生产 `cos-nodejs-sdk-v5`，本地 `LocalStorage`。
