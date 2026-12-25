@@ -49,8 +49,8 @@ import {
 const MAX_UPLOAD_SIZE = 2 * 1024 ** 3;
 
 /** 本地唯一 ID，仅用作前端 state key，不发送到服务端。
- * crypto.randomUUID 仅安全上下文（HTTPS/localhost）可用；admin 支持局域网 IP 访问
- * （vite server.host: true），非安全上下文下该 API 不存在，
+ * crypto.randomUUID 仅安全上下文（HTTPS/localhost）可用；admin 显式 `vite --host`
+ * 经局域网 IP 访问时为非安全上下文，该 API 不存在，
  * 故用 crypto.getRandomValues（不受限）拼 v4 UUID 兜底。 */
 function makeLocalId(): string {
   if (
@@ -217,7 +217,6 @@ function NetdiskBrowser() {
     return new Promise((resolvePromise, rejectPromise) => {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/admin/netdisk/files/upload");
-      xhr.withCredentials = true;
       xhr.responseType = "json";
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable) {

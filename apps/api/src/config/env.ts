@@ -5,6 +5,8 @@ const envSchema = z.object({
     .enum(["development", "test", "production"])
     .default("development"),
   PORT: z.coerce.number().int().positive().default(3001),
+  // 监听地址（可选）；未设置时 development/test 绑 127.0.0.1，production 绑 0.0.0.0
+  HOST: z.string().optional(),
   DATABASE_URL: z
     .string()
     .min(1)

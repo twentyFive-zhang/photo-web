@@ -25,6 +25,26 @@ async function bootstrap() {
     origin: [siteUrl, adminOrigin],
   });
 
+  // 后台零登录后的 CSRF 防线：仅针对 /api/admin/* 的写请求——带 Origin 必须命中白名单，
+  // 无 Origin（curl / 隧道命令行）放行；不依赖 Referer。
+  const allowedAdminOrigins = new Set(
+    [adminUrl, siteUrl, "http://localhost:5173", "http://127.0.0.1:5173"].map(
+      (value) => new URL(value).origin,
+    ),
+  );
+  app.use("/api/admin", (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === "GET" || req.method === "HEAD") {
+      next();
+      return;
+    }
+    const origin = req.headers.origin;
+    if (origin && !allowedAdminOrigins.has(normalizeOrigin(origin))) {
+      res.status(403).json({ statusCode: 403, message: "跨源请求被拒绝" });
+      return;
+    }
+    next();
+  });
+
   // 生产环境在 Caddy 反代后面，信任第一层代理以获得真实 IP（限流依赖）
   if (nodeEnv === "production") {
     const expressInstance = app.getHttpAdapter().getInstance();
@@ -57,7 +77,12 @@ async function bootstrap() {
   }
 
   const port = config.get<number>("PORT", 3001);
-  await app.listen(port);
+  // 非生产默认只绑本机回环（dev 不暴露局域网）；生产绑 0.0.0.0（Caddy 容器经
+  // host.docker.internal 访问 API）。可用可选 HOST 环境变量覆盖。
+  const host =
+    config.get<string>("HOST") ||
+    (nodeEnv === "production" ? "0.0.0.0" : "127.0.0.1");
+  await app.listen(port, host);
 }
 
 function basicAuth(username: string, password: string) {
@@ -81,6 +106,14 @@ function basicAuth(username: string, password: string) {
     res.setHeader("WWW-Authenticate", 'Basic realm="API docs"');
     res.status(401).send("Authentication required");
   };
+}
+
+function normalizeOrigin(value: string): string {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return value;
+  }
 }
 
 function safeEqual(value: string | undefined, expected: string): boolean {
