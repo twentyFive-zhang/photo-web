@@ -1,9 +1,10 @@
 # photo-web 项目上下文
 
-> 最后更新：2026-11-22
+> 最后更新：2026-12-25
 > 基线提交：`e1324a2 chore: scaffold photo-web monorepo`
 > 当前阶段：M1-M4 完成；M4 后体验增强（二维码/手机端/UX）完成；准备进入 M5
 > **2026-11-22 存储模型修订**：网盘为母版唯一权威存储、本地只存 thumb(400)+display(1600) 两档变体（large 档移除），见 [ADR 0005](./adr/0005-netdisk-as-authoritative-master-store.md)；下文涉及「原件落发布库 / 三档展示图」的旧描述以该 ADR 为准。
+> **2026-12-25 后台零登录（JIANGLIUER-498）**：后台（admin SPA + `/api/admin/*`）移除全部登录/会话/鉴权（OIDC、密码登录、`Admin` 表、`AdminGuard`、express-session 均已删除）；访问边界由 VPS Caddy 承担——公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达，公网唯一例外是百度 OAuth 回调 `/api/admin/baidu/callback`。
 
 ## 1. 项目目标
 
@@ -42,7 +43,7 @@
 - **Q11**：导入粒度：手动多选网盘照片/文件夹到指定专辑；失败可重试；本地上传兜底；不做全盘自动扫描。
 - **Q12**：发布库保存导入原件 + 三档展示图；网盘保留母版/RAW；支持 JPEG/PNG/WebP，HEIC 转 JPEG；不收 RAW。
 - **Q13**：EXIF 展示相机/镜头/光圈/快门/ISO/拍摄时间；隐藏 GPS；不提供原图下载。
-- **Q20**：后台第一版：登录、网盘导入 + 本地上传、专辑 CRUD（标题/描述/封面/可见性）、照片排序/批量删除/批量移动、精选排序、照片标题/说明、标签管理；不做 EXIF 手动修正。
+- **Q20**：后台第一版：登录（2026-12-25 起改为零登录，见顶部说明）、网盘导入 + 本地上传、专辑 CRUD（标题/描述/封面/可见性）、照片排序/批量删除/批量移动、精选排序、照片标题/说明、标签管理；不做 EXIF 手动修正。
 - **Q21**：百度开放平台应用还没申请；需注册并申请文件读取/下载权限；本地上传必须独立可用。
 - **Q7**：单管理员，不做角色权限；表里保留 `owner/created_by` 字段。
 - **补充**：增加最小站点设置页（站点名、简介、关于、邮箱、微信二维码、社交链接），否则关于/联系页只能写死在代码里。
@@ -67,7 +68,7 @@
 - 校验：Zod 4.6.7；`packages/shared` 为契约；NestJS 使用自定义 `ZodValidationPipe`；不用 class-validator / nestjs-zod。
 - Swagger：`@asteasolutions/zod-to-openapi` 9 + `swagger-ui-express`；OpenAPI 3.1；`/api/docs`；生产环境 Basic Auth。
 - 共享 schema 生成 OpenAPI 时使用 `.meta({ id: "SchemaName" })`；不要依赖 `extendZodWithOpenApi` + `.openapi()`，因为 shared 的 Zod 实例原型和 API 的 `z` 实例不一致，`openapi` 方法可能不存在。
-- 认证：用户名 + 密码（Argon2id）+ `express-session` + `connect-redis`；HttpOnly/Secure/SameSite=Lax；`@nestjs/throttler`；不用 Passport/JWT。
+- 后台访问控制：零登录（无认证 / 无会话 / 无鉴权）；访问边界由 VPS Caddy 回环隧道承担（公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达；公网唯一例外是百度 OAuth 回调 `/api/admin/baidu/callback`）；`@nestjs/throttler` 全局限流；不用 Passport/JWT。
 - 队列：BullMQ + Redis；独立 worker 容器；导入任务。
 - 图片：Sharp 生成 400/1600/2560 三档 WebP + JPEG；exifr 提取 EXIF；公开图去元数据；GPS 不落库。
 - 存储：`StorageService` 抽象；生产 `cos-nodejs-sdk-v5`，本地 `LocalStorage`。
@@ -95,8 +96,8 @@
 - Next.js 前台骨架：首页占位、metadata/OG、Tailwind。
 - Vite 后台骨架：TanStack Router code-based、Query、Table、shadcn 基础依赖、Tailwind、`/admin/`。
 - NestJS API：`/api/health`；ConfigModule + Zod env；Prisma service；Swagger `/api/docs` + `/api/docs-json`；生产 Basic Auth。
-- Prisma schema：`Admin`、`Album`、`Photo`、`PhotoRendition`、`Tag`、`PhotoTag`、`FeaturedPhoto`、`ImportJob`、`ImportItem`、`BaiduCredential`、`SiteSetting`。
-- 初始 migration + seed（admin + site settings）。
+- Prisma schema：`Album`、`Photo`、`PhotoRendition`、`Tag`、`PhotoTag`、`FeaturedPhoto`、`ImportJob`、`ImportItem`、`BaiduCredential`、`SiteSetting`。
+- 初始 migration + seed（站点设置；admin 账号已随 JIANGLIUER-498 移除）。
 - 本地 Postgres/Redis Docker Compose；`.env.example`。
 - `GLOSSARY.md`；ADR 0001（百度网盘只做导入源）。
 
@@ -123,11 +124,11 @@
 - 百度开放平台应用未申请；百度导入未实现。
 - 小程序二期未开始。
 - 没有测试框架；没有 remote/CI；没有部署。
-- 本地测试 admin 密码不写入文档；以 `.env` 的 `ADMIN_PASSWORD` 为准。
+- 后台零登录（JIANGLIUER-498 起）：不再有管理员账号 / 密码 / 会话；后台仅经 VPS 回环 8444 隧道访问（公网 `/api/admin/*` 由 Caddy 404）。
 
 ### M2-M4（已完成，2026-10-27）
 
-M2 认证 + 内容 CRUD、M3 上传 + 展示纵向切片、M4 后台完整 + 前台完整。详见第 6 节里程碑规划表与对应提交（`ee4c7ce` / `72c865a` / `904b33b`）。
+M2 内容 CRUD（认证部分已于 2026-12-25 随 JIANGLIUER-498 移除）、M3 上传 + 展示纵向切片、M4 后台完整 + 前台完整。详见第 6 节里程碑规划表与对应提交（`ee4c7ce` / `72c865a` / `904b33b`）。
 
 ### M4 后体验增强（已完成，2026-10-28，提交 `b121caf`..`e88b790`）
 
@@ -149,7 +150,7 @@ M2 认证 + 内容 CRUD、M3 上传 + 展示纵向切片、M4 后台完整 + 前
 
 ### M5 百度网盘导入（代码完成，2026-10-28；待真实凭证端到端验收）
 
-- **OAuth**：`GET /api/admin/baidu/authorize`（state 存 session 防 CSRF）→ callback 换 token → uinfo 冒烟 → `BaiduCredential` 单行落库（AES-256-GCM 加密，`APP_ENCRYPTION_KEY`）；懒刷新（距过期 <24h 或 -6/111 时刷新重试一次，in-flight 去重）
+- **OAuth**：`GET /api/admin/baidu/authorize`（state 存进程内 Map，10 分钟过期，防 CSRF）→ callback 换 token → uinfo 冒烟 → `BaiduCredential` 单行落库（AES-256-GCM 加密，`APP_ENCRYPTION_KEY`）；懒刷新（距过期 <24h 或 -6/111 时刷新重试一次，in-flight 去重）
 - **浏览**：`GET /api/admin/baidu/files` 代理 `xpan/file?method=list`（`web=1` 缩略图、分页 100），浏览根限定 `/apps`（2026-06 后应用的目录权限边界）
 - **导入**：`POST /api/admin/imports/baidu`——文件夹在创建任务时同步递归展开（图片过滤 category===3 + 扩展名白名单，单任务 ≤500 张超限报错）；BullMQ 队列 `import`（processor 在 API 进程内，concurrency 2，`ImportModule` 自包含可拆独立 worker）；逐条 filemetas 取 dlink → 下载（固定 `User-Agent: pan.baidu.com`）→ 复用 `PhotoService.createPhotoFromBuffer`（本地上传与导入共用：sha256 去重→SKIPPED、三档 WebP、EXIF）
 - **进度/重试**：条目计数实时写回 job；`GET /admin/imports/:jobId` + 专辑横幅 2s 轮询（终态停止）；`POST /admin/imports/:jobId/retry` 重置 FAILED→PENDING 重新入队；job 终态按条目派生（全成 SUCCEEDED / 混合 PARTIAL / 全败 FAILED）；中断恢复：中间态条目重置 PENDING 续跑
@@ -225,15 +226,15 @@ bun run dev
 
 里程碑 1、M2、M3、M4 已完成（2026-10-27）。原"里程碑 2"过大，已拆分为 M2-M6，按"尽快打通上传→展示纵向切片"排序：
 
-| 里程碑                            | 内容                                                                                                            | 完成标志                                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| **M2 认证 + 内容 CRUD** ✅        | 登录/me/改密、专辑/照片/标签/精选/站点设置 CRUD、`publicId`/`shareToken`/`visibility`、排序/批量移动/删除、封面 | Swagger 里能 curl 全套接口，seed 出可见数据 |
-| **M3 上传 + 展示（纵向切片）** ✅ | 最小本地上传（原件 + 三档 WebP + EXIF）→ 最小前台（专辑详情 + 灯箱）                                            | 从后台上传一张照片，前台能打开看到          |
-| **M4 后台完整 + 前台完整** ✅     | 排序/批量操作/封面/精选排序、首页/列表页/关于/联系页/SEO/OG、`/s/:shareToken`                                   | 站点达到"能用版本"                          |
-| **M4.5 体验增强** ✅              | 专辑/手机管理二维码、媒体相对 URL、照片详情页、toast、灯箱、lucide 图标、手机端适配（2026-10-28）               | 手机扫码全流程可用                          |
-| **M5 百度网盘导入**               | OAuth、目录浏览、BullMQ job、进度/重试                                                                          | 从网盘导入一个文件夹成功，失败可重试        |
-| **M6 部署上线**                   | Caddy、生产 Compose、COS/CDN、ICP、备份、监控、GitHub remote + CI                                               | jiangliuer.com 可访问                       |
-| **M7 小程序**（二期）             | Taro 只读浏览                                                                                                   | —                                           |
+| 里程碑                            | 内容                                                                                                                                                               | 完成标志                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |
+| **M2 认证 + 内容 CRUD** ✅        | 登录/me/改密（2026-12-25 已随 JIANGLIUER-498 移除，后台零登录）、专辑/照片/标签/精选/站点设置 CRUD、`publicId`/`shareToken`/`visibility`、排序/批量移动/删除、封面 | Swagger 里能 curl 全套接口，seed 出可见数据 |
+| **M3 上传 + 展示（纵向切片）** ✅ | 最小本地上传（原件 + 三档 WebP + EXIF）→ 最小前台（专辑详情 + 灯箱）                                                                                               | 从后台上传一张照片，前台能打开看到          |
+| **M4 后台完整 + 前台完整** ✅     | 排序/批量操作/封面/精选排序、首页/列表页/关于/联系页/SEO/OG、`/s/:shareToken`                                                                                      | 站点达到"能用版本"                          |
+| **M4.5 体验增强** ✅              | 专辑/手机管理二维码、媒体相对 URL、照片详情页、toast、灯箱、lucide 图标、手机端适配（2026-10-28）                                                                  | 手机扫码全流程可用                          |
+| **M5 百度网盘导入**               | OAuth、目录浏览、BullMQ job、进度/重试                                                                                                                             | 从网盘导入一个文件夹成功，失败可重试        |
+| **M6 部署上线**                   | Caddy、生产 Compose、COS/CDN、ICP、备份、监控、GitHub remote + CI                                                                                                  | jiangliuer.com 可访问                       |
+| **M7 小程序**（二期）             | Taro 只读浏览                                                                                                                                                      | —                                           |
 
 排序理由：M3 的纵向切片尽早暴露高风险项（Sharp 三档图、`StorageService`、Cache Components）；百度导入（M5）复用同一套上传流水线；ICP 备案周期 1-3 周，可与 M3-M5 并行启动。
 

@@ -8,14 +8,13 @@ export class ApiError extends Error {
   }
 }
 
-/** 统一 API 客户端：走 vite proxy（/api → API），带 session cookie。 */
+/** 统一 API 客户端：走 vite proxy（/api → API）；后台零登录，无需附带凭据。 */
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
   const isFormData = init?.body instanceof FormData;
   const res = await fetch(`/api${path}`, {
-    credentials: "include",
     ...init,
     ...(isFormData
       ? {}

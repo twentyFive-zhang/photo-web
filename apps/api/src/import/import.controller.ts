@@ -1,21 +1,11 @@
-import {
-  Body,
-  Controller,
-  Get,
-  Param,
-  Post,
-  Query,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
 import type { CreateBaiduImportInput, ImportJob } from "@photo/shared";
 import { createBaiduImportInputSchema } from "@photo/shared";
-import { AdminGuard } from "../common/admin.guard.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ImportService } from "./import.service.js";
 
 @Controller("admin/imports")
-@UseGuards(AdminGuard)
 export class ImportController {
   constructor(private readonly importService: ImportService) {}
 

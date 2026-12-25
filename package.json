@@ -44,7 +44,6 @@
   },
   "trustedDependencies": [
     "@prisma/engines",
-    "argon2",
     "msgpackr-extract",
     "prisma"
   ]

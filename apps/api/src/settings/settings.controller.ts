@@ -5,13 +5,11 @@ import {
   Get,
   Put,
   UploadedFile,
-  UseGuards,
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { SiteSetting, UpdateSiteSettingInput } from "@photo/shared";
 import { updateSiteSettingInputSchema } from "@photo/shared";
-import { AdminGuard } from "../common/admin.guard.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { SettingsService } from "./settings.service.js";
@@ -19,7 +17,6 @@ import { SettingsService } from "./settings.service.js";
 const QR_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 @Controller("admin/settings")
-@UseGuards(AdminGuard)
 export class SettingsController {
   constructor(private readonly settingsService: SettingsService) {}
 

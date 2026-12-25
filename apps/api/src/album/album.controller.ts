@@ -6,7 +6,6 @@ import {
   Param,
   Patch,
   Post,
-  UseGuards,
 } from "@nestjs/common";
 import type {
   AddAlbumPhotosInput,
@@ -24,13 +23,11 @@ import {
   reorderPhotosInputSchema,
   updateAlbumInputSchema,
 } from "@photo/shared";
-import { AdminGuard } from "../common/admin.guard.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { AlbumService } from "./album.service.js";
 
 @Controller("admin/albums")
-@UseGuards(AdminGuard)
 export class AlbumController {
   constructor(private readonly albumService: AlbumService) {}
 

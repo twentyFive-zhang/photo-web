@@ -6,7 +6,7 @@
  * 以及 SiteSetting.netdiskScanReport 扫描报告字段值。
  *
  * 项目设置原样保留：SiteSetting 整表（含 netdiskManagedFiles 托管清单、
- * netdiskDailyScan 等字段）、Admin、BaiduCredential。
+ * netdiskDailyScan 等字段）、BaiduCredential。
  * 网盘侧文件一律不动（删除不变量：系统永不删除网盘文件）。
  *
  * 运行（在 apps/api 下执行）：
@@ -52,7 +52,7 @@ async function main(): Promise<void> {
       `Album: -${albums.count}`,
       `Tag: -${tags.count}`,
       "SiteSetting.netdiskScanReport: cleared",
-      "保留：SiteSetting（含 netdiskManagedFiles）/ Admin / BaiduCredential / 网盘文件",
+      "保留：SiteSetting（含 netdiskManagedFiles）/ BaiduCredential / 网盘文件",
     ].join("\n"),
   );
 }
