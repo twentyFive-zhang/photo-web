@@ -24,10 +24,13 @@ export default defineConfig({
       "/api": {
         target: "http://127.0.0.1:3001",
         changeOrigin: true,
+        // 透传原始 Host 到 X-Forwarded-Host，供 API 同源 CSRF 校验（含 --host 局域网）
+        xfwd: true,
       },
       "/media": {
         target: "http://127.0.0.1:3001",
         changeOrigin: true,
+        xfwd: true,
       },
     },
   },

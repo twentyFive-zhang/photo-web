@@ -25,22 +25,36 @@ async function bootstrap() {
     origin: [siteUrl, adminOrigin],
   });
 
-  // 后台零登录后的 CSRF 防线：仅针对 /api/admin/* 的写请求——带 Origin 必须命中白名单，
+  // 后台零登录后的 CSRF 防线：仅针对 /api/admin/* 的写请求——
+  // 显式白名单（ADMIN_URL；非生产另含 vite dev origin）或同源（Origin host 等于
+  // X-Forwarded-Host / Host，覆盖 vite --host 局域网与隧道端口别名）放行；
   // 无 Origin（curl / 隧道命令行）放行；不依赖 Referer。
-  const allowedAdminOrigins = new Set(
-    [adminUrl, siteUrl, "http://localhost:5173", "http://127.0.0.1:5173"].map(
-      (value) => new URL(value).origin,
-    ),
-  );
+  const allowedAdminOrigins = new Set([new URL(adminUrl).origin]);
+  if (nodeEnv !== "production") {
+    allowedAdminOrigins.add("http://localhost:5173");
+    allowedAdminOrigins.add("http://127.0.0.1:5173");
+  }
   app.use("/api/admin", (req: Request, res: Response, next: NextFunction) => {
     if (req.method === "GET" || req.method === "HEAD") {
       next();
       return;
     }
     const origin = req.headers.origin;
-    if (origin && !allowedAdminOrigins.has(normalizeOrigin(origin))) {
-      res.status(403).json({ statusCode: 403, message: "跨源请求被拒绝" });
-      return;
+    if (origin) {
+      const originUrl = parseOrigin(origin);
+      const sameHost =
+        originUrl !== null &&
+        [req.headers["x-forwarded-host"], req.headers.host].some((value) => {
+          const host = firstHeaderHost(value);
+          return host !== undefined && host === originUrl.host;
+        });
+      if (
+        originUrl === null ||
+        (!allowedAdminOrigins.has(originUrl.origin) && !sameHost)
+      ) {
+        res.status(403).json({ statusCode: 403, message: "跨源请求被拒绝" });
+        return;
+      }
     }
     next();
   });
@@ -108,12 +122,29 @@ function basicAuth(username: string, password: string) {
   };
 }
 
-function normalizeOrigin(value: string): string {
+/** 解析 Origin 头；畸形、`null` 或非 http(s) 一律返回 null（按跨源拒绝）。 */
+function parseOrigin(value: string): URL | null {
   try {
-    return new URL(value).origin;
+    const url = new URL(value);
+    if (
+      url.origin === "null" ||
+      (url.protocol !== "http:" && url.protocol !== "https:")
+    ) {
+      return null;
+    }
+    return url;
   } catch {
-    return value;
+    return null;
   }
+}
+
+/** 取 X-Forwarded-Host / Host 的首个值并规范为小写，用于与 URL.host 比较。 */
+function firstHeaderHost(
+  value: string | string[] | undefined,
+): string | undefined {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const host = raw?.split(",")[0]?.trim().toLowerCase();
+  return host || undefined;
 }
 
 function safeEqual(value: string | undefined, expected: string): boolean {
