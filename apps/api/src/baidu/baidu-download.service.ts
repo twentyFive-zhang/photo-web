@@ -1,3 +1,4 @@
+import { Injectable } from "@nestjs/common";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduApiService } from "./baidu-api.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -13,6 +14,7 @@ export interface BaiduOriginalDownload {
  * 网盘原件下载段（导入管线与「从网盘重建变体」共用，ADR 0005）：
  * filemetas 现取 dlink → 服务端下载。dlink 有时效且不可落库，绝不持久化。
  */
+@Injectable()
 export class BaiduDownloadService {
   constructor(
     private readonly baiduApi: BaiduApiService,
