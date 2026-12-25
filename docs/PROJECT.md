@@ -5,6 +5,7 @@
 > 当前阶段：M1-M4 完成；M4 后体验增强（二维码/手机端/UX）完成；准备进入 M5
 > **2026-11-22 存储模型修订**：网盘为母版唯一权威存储、本地只存 thumb(400)+display(1600) 两档变体（large 档移除），见 [ADR 0005](./adr/0005-netdisk-as-authoritative-master-store.md)；下文涉及「原件落发布库 / 三档展示图」的旧描述以该 ADR 为准。
 > **2026-12-25 后台零登录（JIANGLIUER-498）**：后台（admin SPA + `/api/admin/*`）移除全部登录/会话/鉴权（OIDC、密码登录、`Admin` 表、`AdminGuard`、express-session 均已删除）；访问边界由 VPS Caddy 承担——公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达，公网仅 `GET /api/admin/baidu/callback` 精确豁免。同时移除后台「手机管理」二维码（后台无公网地址）；`/api/admin/*` 写请求带 Origin 时按白名单或同源 host（`X-Forwarded-Host`/`Host`，hostname 限回环/非生产内网）校验（无 Origin 放行），admin dev server 与非生产 API 监听默认只绑 `127.0.0.1`。
+> **2026-12-25 后台公网同源开放（JIANGLIUER-506）**：后台改由公网同源地址 `https://photo.jiangliuer.online/admin/` 直接提供（**零认证**：无 Basic Auth、无 IP 白名单，用户拍板）；VPS Caddy 在 photo 站点直接提供 `/admin/*` 静态并反代 `/api/admin/*`，`ADMIN_URL` 配为公网同源地址（其 origin 驱动 CORS、CSRF 允许源，并作为百度 OAuth 回调完成后的 302 跳回地址）。`127.0.0.1:8444` 回环私有站点保留作备用入口；上一条 JIANGLIUER-498 的「公网 `/api/admin/*` 一律 404 / 仅 8444 可达」为当时状态，已被本条取代。
 
 ## 1. 项目目标
 
@@ -68,7 +69,7 @@
 - 校验：Zod 4.6.7；`packages/shared` 为契约；NestJS 使用自定义 `ZodValidationPipe`；不用 class-validator / nestjs-zod。
 - Swagger：`@asteasolutions/zod-to-openapi` 9 + `swagger-ui-express`；OpenAPI 3.1；`/api/docs`；生产环境 Basic Auth。
 - 共享 schema 生成 OpenAPI 时使用 `.meta({ id: "SchemaName" })`；不要依赖 `extendZodWithOpenApi` + `.openapi()`，因为 shared 的 Zod 实例原型和 API 的 `z` 实例不一致，`openapi` 方法可能不存在。
-- 后台访问控制：零登录（无认证 / 无会话 / 无鉴权）；访问边界由 VPS Caddy 回环隧道承担（公网 `/api/admin/*` 一律 404，仅 `127.0.0.1:8444` 私有站点可达；公网仅 `GET /api/admin/baidu/callback` 精确豁免）；`/api/admin/*` 非 GET/HEAD 请求带 Origin 时按白名单或同源 host（`X-Forwarded-Host`/`Host`，hostname 限回环/非生产内网）校验（无 Origin 放行）；`@nestjs/throttler` 全局限流；不用 Passport/JWT。
+- 后台访问控制：零登录（无认证 / 无会话 / 无鉴权）；公网同源开放 `https://photo.jiangliuer.online/admin/`（JIANGLIUER-506，无 Basic Auth / 无 IP 白名单；Caddy 在 photo 站点提供 `/admin/*` 静态并反代 `/api/admin/*`），`127.0.0.1:8444` 回环私有站点保留作备用入口；`/api/admin/*` 非 GET/HEAD 请求带 Origin 时按白名单（`ADMIN_URL` origin）或同源 host（`X-Forwarded-Host`/`Host`，hostname 限回环/非生产内网）校验（无 Origin 放行）；`@nestjs/throttler` 全局限流；不用 Passport/JWT。
 - 队列：BullMQ + Redis；独立 worker 容器；导入任务。
 - 图片：Sharp 生成 400/1600/2560 三档 WebP + JPEG；exifr 提取 EXIF；公开图去元数据；GPS 不落库。
 - 存储：`StorageService` 抽象；生产 `cos-nodejs-sdk-v5`，本地 `LocalStorage`。
@@ -124,7 +125,7 @@
 - 百度开放平台应用未申请；百度导入未实现。
 - 小程序二期未开始。
 - 没有测试框架；没有 remote/CI；没有部署。
-- 后台零登录（JIANGLIUER-498 起）：不再有管理员账号 / 密码 / 会话；后台仅经 VPS 回环 8444 隧道访问（公网 `/api/admin/*` 由 Caddy 404，仅 `GET /api/admin/baidu/callback` 公网精确豁免）。
+- 后台零登录（JIANGLIUER-498 起；JIANGLIUER-506 起公网同源开放）：不再有管理员账号 / 密码 / 会话；公网经 `https://photo.jiangliuer.online/admin/` 同源访问后台（零认证：无 Basic Auth / 无 IP 白名单），`127.0.0.1:8444` 回环隧道保留作备用入口；`/api/admin/*` 写请求由 `ADMIN_URL` 白名单与同源 host 校验作 CSRF 防线。
 
 ### M2-M4（已完成，2026-10-27）
 
@@ -284,7 +285,7 @@ remote 配好前不引入任务工具，用本文件 + conventional commit 前�
 1. 读 `docs/PROJECT.md`、`GLOSSARY.md`、`docs/adr/0001-baidu-netdisk-as-import-source.md`。
 2. 看 `git status` 和 `git log --oneline -3`。
 3. 依赖有变动时跑 `bun install`。
-4. 没有 `.env` 时 `cp .env.example .env`，填好 secrets；前台专辑二维码需核对 `VITE_PUBLIC_BASE_URL` 里的局域网 IP（`ipconfig getifaddr en0` 查询，IP 变了要同步改）。后台默认只绑 `127.0.0.1`（dev 需 LAN 访问时显式 `vite --host`，API 用可选 `HOST` 覆盖）；生产后台仅经回环 8444 隧道访问。
+4. 没有 `.env` 时 `cp .env.example .env`，填好 secrets；前台专辑二维码需核对 `VITE_PUBLIC_BASE_URL` 里的局域网 IP（`ipconfig getifaddr en0` 查询，IP 变了要同步改）。后台默认只绑 `127.0.0.1`（dev 需 LAN 访问时显式 `vite --host`，API 用可选 `HOST` 覆盖）；生产后台走公网同源 `https://photo.jiangliuer.online/admin/`（`ADMIN_URL` 配公网同源地址，`127.0.0.1:8444` 回环隧道保留作备用入口）。
 5. `bun run db:up`，然后 `bun run dev`。
 6. 验证 `/api/health`、`/api/docs`、`/admin/`。
 7. 从里程碑 5 继续。
