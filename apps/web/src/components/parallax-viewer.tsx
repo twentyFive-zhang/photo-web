@@ -8,10 +8,16 @@ import { lockPageScroll } from "@/lib/scroll-lock";
 // SSR 阶段执行会直接崩溃；模块单独缓存，多个实例只加载一次（define 本身幂等）。
 let definePromise: Promise<void> | null = null;
 function ensureParallaxDefined(): Promise<void> {
-  definePromise ??= import("img-auto-parallax/define").then(
-    () => undefined,
-    () => undefined,
-  );
+  if (!definePromise) {
+    definePromise = import("img-auto-parallax/define").then(
+      () => undefined,
+      (error: unknown) => {
+        // 失败不永久缓存：清掉 Promise，下次打开可重试
+        definePromise = null;
+        console.warn("加载 img-auto-parallax/define 失败，下次打开重试", error);
+      },
+    );
+  }
   return definePromise;
 }
 
@@ -39,7 +45,16 @@ export function ParallaxViewer({
   useEffect(() => lockPageScroll(document.documentElement, document.body), []);
 
   useEffect(() => {
+    const previouslyFocused = document.activeElement;
     closeButtonRef.current?.focus();
+    return () => {
+      if (
+        previouslyFocused instanceof HTMLElement &&
+        previouslyFocused.isConnected
+      ) {
+        previouslyFocused.focus();
+      }
+    };
   }, []);
 
   useEffect(() => {

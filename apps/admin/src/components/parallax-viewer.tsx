@@ -24,7 +24,16 @@ export function ParallaxViewer({
   useEffect(() => lockPageScroll(document.documentElement, document.body), []);
 
   useEffect(() => {
+    const previouslyFocused = document.activeElement;
     closeButtonRef.current?.focus();
+    return () => {
+      if (
+        previouslyFocused instanceof HTMLElement &&
+        previouslyFocused.isConnected
+      ) {
+        previouslyFocused.focus();
+      }
+    };
   }, []);
 
   useEffect(() => {

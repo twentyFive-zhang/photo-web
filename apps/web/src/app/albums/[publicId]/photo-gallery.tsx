@@ -55,6 +55,7 @@ export function PhotoGallery({
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {photos.map((photo, index) => {
           const thumb = renditionUrl(photo, "THUMB");
+          const display = renditionUrl(photo, "DISPLAY");
           return (
             <li
               className="group relative overflow-hidden rounded-xl bg-neutral-900"
@@ -97,7 +98,7 @@ export function PhotoGallery({
                 >
                   <ZoomIn size={15} />
                 </button>
-                {photo.depthUrl && (
+                {photo.depthUrl && display && (
                   <button
                     aria-label="视差渲染"
                     className="rounded-full border border-neutral-700 bg-black/60 p-2 text-neutral-100 backdrop-blur transition-colors hover:border-neutral-400 hover:bg-black/80"

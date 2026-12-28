@@ -535,6 +535,11 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
         {photos.map((photo, index) => {
           const url = thumbUrl(photo);
+          const display = photo.renditions.find((r) => r.variant === "DISPLAY");
+          const canParallax =
+            photo.depth?.status === "READY" &&
+            Boolean(photo.depth.key) &&
+            display !== undefined;
           const isSelected = selected.has(photo.id);
           const isCover = album?.coverPhotoId === photo.id;
           return (
@@ -615,7 +620,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 >
                   <Pencil size={12} />
                 </Button>
-                {photo.depth?.status === "READY" && (
+                {canParallax && (
                   <Button
                     aria-label="视差渲染"
                     className="rounded border border-neutral-600 px-1.5 py-0.5"
