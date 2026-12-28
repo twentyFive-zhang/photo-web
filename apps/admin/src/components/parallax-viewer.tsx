@@ -1,9 +1,14 @@
 import type { DepthStatus, PhotoParallax } from "@photo/shared";
+import { configure } from "img-auto-parallax";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import "img-auto-parallax/define";
 import { Button } from "@/components/ui/button";
 import { lockPageScroll } from "@/lib/scroll-lock";
+
+// 兜底：React 19 切换分支时先移除 src-depth 再添加 cache-model，
+// 元素 #estimate 时会读全局 configure({ cacheModel })；元素级属性仍优先。
+configure({ cacheModel: "cache-api" });
 
 const DEFAULT_STRENGTH = 0.03;
 const DEFAULT_FOCUS_DEPTH = 0.5;
@@ -44,9 +49,11 @@ function depthStatusText(
 }
 
 /**
- * 后台全屏视差查看器：预计算深度图（src-depth）或在线 WebGPU 估计（无 src-depth，
- * cache-model="cache-api"）；右侧/底部调参面板可实时调 strength / focus-depth、
- * 保存参数、恢复默认与重算深度。锁滚动、Esc/遮罩/按钮关闭、「关闭效果」切静态大图。
+ * 后台全屏视差查看器：预计算深度图（src-depth）或在线 WebGPU 估计（无 src-depth）；
+ * 两条分支都带 cache-model="cache-api"，模块顶层另以 configure({ cacheModel: "cache-api" })
+ * 兜底 React 19 切换分支时的属性顺序（元素级属性仍优先）；右侧/底部调参面板可实时调
+ * strength / focus-depth、保存参数、恢复默认与重算深度。锁滚动、Esc/遮罩/按钮关闭、
+ * 「关闭效果」切静态大图。
  */
 export function ParallaxViewer({
   src,
@@ -187,6 +194,7 @@ export function ParallaxViewer({
                 {depthSrc !== null ? (
                   <img-auto-parallax
                     alt={alt}
+                    cache-model="cache-api"
                     className="block h-full w-full object-contain"
                     focus-depth={focusDepth}
                     ref={parallaxRef}
@@ -212,7 +220,8 @@ export function ParallaxViewer({
                     src={src}
                     strength={strength}
                   >
-                    {/* 无预计算深度图：在线 WebGPU 估计；模型字节经 Cache API 跨页复用 */}
+                    {/* 无预计算深度图：在线 WebGPU 估计；模型字节经 Cache API 跨页复用。
+                        cache-model 在预计算分支也保留，React 19 切换分支时属性恒定存在 */}
                     {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
                     <img
                       alt={alt}
