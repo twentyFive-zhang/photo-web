@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@photo/shared": "workspace:*",
+    "img-auto-parallax": "0.3.3",
     "lucide-react": "^1.62.0",
     "next": "16.4.6",
     "react": "catalog:",

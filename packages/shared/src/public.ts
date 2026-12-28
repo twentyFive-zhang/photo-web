@@ -26,6 +26,8 @@ export const publicPhotoSchema = z.object({
   exif: z.record(z.string(), z.unknown()).nullable(),
   sortOrder: z.number().int(),
   renditions: z.array(publicRenditionSchema),
+  /** 预计算深度图 URL（灰度 PNG，near=亮）；未就绪 / 无深度图为 null。 */
+  depthUrl: z.string().nullable(),
   tags: z.array(tagSchema),
 });
 export type PublicPhoto = z.infer<typeof publicPhotoSchema>;

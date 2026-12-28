@@ -14,6 +14,7 @@ import {
   Pencil,
   QrCode,
   RefreshCcw,
+  Sparkles,
   Star,
   Trash2,
   X,
@@ -23,6 +24,7 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { ParallaxViewer } from "@/components/parallax-viewer";
 import { PhotoLightbox } from "@/components/photo-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -78,6 +80,11 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const [showQr, setShowQr] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [viewing, setViewing] = useState<number | null>(null);
+  const [parallax, setParallax] = useState<{
+    src: string;
+    depthSrc: string;
+    alt: string;
+  } | null>(null);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchRemoveOpen, setBatchRemoveOpen] = useState(false);
   const [deletePhotoId, setDeletePhotoId] = useState<string | null>(null);
@@ -264,6 +271,17 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     const next = [...photos];
     [next[index], next[target]] = [next[target], next[index]];
     reorderMutation.mutate(next.map((photo) => photo.id));
+  }
+
+  function openParallax(photo: AlbumPhotoRow) {
+    const display = photo.renditions.find((r) => r.variant === "DISPLAY");
+    const depthKey = photo.depth?.status === "READY" ? photo.depth.key : null;
+    if (!display || !depthKey) return;
+    setParallax({
+      src: mediaUrl(display.key),
+      depthSrc: mediaUrl(depthKey),
+      alt: photo.title ?? "照片",
+    });
   }
 
   function toggleSelect(photoId: string) {
@@ -484,6 +502,16 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         />
       )}
 
+      {/* 视差渲染全屏查看器 */}
+      {parallax && (
+        <ParallaxViewer
+          alt={parallax.alt}
+          depthSrc={parallax.depthSrc}
+          onClose={() => setParallax(null)}
+          src={parallax.src}
+        />
+      )}
+
       {/* 照片编辑面板 */}
       {editing && (
         <PhotoEditPanel
@@ -507,6 +535,11 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
         {photos.map((photo, index) => {
           const url = thumbUrl(photo);
+          const display = photo.renditions.find((r) => r.variant === "DISPLAY");
+          const canParallax =
+            photo.depth?.status === "READY" &&
+            Boolean(photo.depth.key) &&
+            display !== undefined;
           const isSelected = selected.has(photo.id);
           const isCover = album?.coverPhotoId === photo.id;
           return (
@@ -587,6 +620,18 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 >
                   <Pencil size={12} />
                 </Button>
+                {canParallax && (
+                  <Button
+                    aria-label="视差渲染"
+                    className="rounded border border-neutral-600 px-1.5 py-0.5"
+                    onClick={() => openParallax(photo)}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <Sparkles size={12} />
+                  </Button>
+                )}
                 <Button
                   aria-label="设封面"
                   className="rounded border border-neutral-600 px-1.5 py-0.5"
