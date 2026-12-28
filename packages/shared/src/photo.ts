@@ -19,6 +19,35 @@ export const photoRenditionSchema = z.object({
 });
 export type PhotoRendition = z.infer<typeof photoRenditionSchema>;
 
+/** 深度图预计算状态（img-auto-parallax 方案 E M1）。 */
+export const depthStatusSchema = z.enum([
+  "QUEUED",
+  "PROCESSING",
+  "READY",
+  "FAILED",
+]);
+export type DepthStatus = z.infer<typeof depthStatusSchema>;
+
+/** 后台照片深度图状态与产物元数据（列表仅用于进度展示，GET 详情含完整记录）。 */
+export const photoDepthSchema = z.object({
+  id: z.string(),
+  photoId: z.string(),
+  status: depthStatusSchema,
+  /** 代际（每次重新入队自增；防旧 active 任务覆盖新结果）。 */
+  revision: z.number().int(),
+  key: z.string().nullable(),
+  width: z.number().int().nullable(),
+  height: z.number().int().nullable(),
+  bytes: z.number().int().nullable(),
+  model: z.string().nullable(),
+  levels: z.number().int(),
+  resolution: z.number().int(),
+  error: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PhotoDepth = z.infer<typeof photoDepthSchema>;
+
 /**
  * 后台照片视图。照片独立于专辑（ADR 0006）：albums 为成员关系摘要
  * （一张照片可属多个专辑，也可不属于任何专辑）；排序是成员关系的属性，
@@ -38,6 +67,8 @@ export const photoSchema = z.object({
   height: z.number().int(),
   exif: z.record(z.string(), z.unknown()).nullable(),
   renditions: z.array(photoRenditionSchema),
+  /** 深度图预计算状态（未入队/历史照片为 null）。 */
+  depth: photoDepthSchema.nullable(),
   tags: z.array(tagSchema),
   createdAt: z.string(),
   updatedAt: z.string(),

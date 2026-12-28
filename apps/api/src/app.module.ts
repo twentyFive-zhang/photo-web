@@ -11,6 +11,7 @@ import { validateEnv } from "./config/env.js";
 import { FeaturedModule } from "./featured/featured.module.js";
 import { ImportModule } from "./import/import.module.js";
 import { NetdiskModule } from "./netdisk/netdisk.module.js";
+import { ParallaxModule } from "./parallax/parallax.module.js";
 import { PhotoModule } from "./photo/photo.module.js";
 import { PrismaModule } from "./prisma/prisma.module.js";
 import { SettingsModule } from "./settings/settings.module.js";
@@ -57,6 +58,7 @@ function redisConnectionOptions(config: ConfigService) {
     StorageModule,
     AlbumModule,
     PhotoModule,
+    ParallaxModule,
     TagModule,
     FeaturedModule,
     SettingsModule,

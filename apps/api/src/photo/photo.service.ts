@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from "@nestjs/common";
 import type {
@@ -18,6 +19,10 @@ import { BaiduDownloadService } from "../baidu/baidu-download.service.js";
 import { generatePublicId } from "../common/id.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { NetdiskSyncService } from "../netdisk/netdisk-sync.service.js";
+import { depthKey } from "../parallax/parallax.constants.js";
+import { toPhotoDepth } from "../parallax/parallax.mapper.js";
+// biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
+import { ParallaxService } from "../parallax/parallax.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -28,6 +33,7 @@ import { PhotoProcessingService } from "./photo-processing.service.js";
 
 const photoInclude = {
   renditions: true,
+  depth: true,
   tags: { include: { tag: true } },
   memberships: {
     orderBy: { createdAt: "asc" as const },
@@ -60,6 +66,7 @@ function toPhoto(photo: PhotoWithRelations): Photo {
     height: photo.height,
     exif: (photo.exif as Photo["exif"]) ?? null,
     renditions: photo.renditions,
+    depth: photo.depth ? toPhotoDepth(photo.depth) : null,
     tags: photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
     createdAt: photo.createdAt.toISOString(),
     updatedAt: photo.updatedAt.toISOString(),
@@ -79,12 +86,15 @@ function toRenditionRecord(rendition: GeneratedRendition, key: string) {
 
 @Injectable()
 export class PhotoService {
+  private readonly logger = new Logger(PhotoService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly processing: PhotoProcessingService,
     private readonly netdisk: NetdiskSyncService,
     private readonly baiduDownload: BaiduDownloadService,
+    private readonly parallax: ParallaxService,
   ) {}
 
   /**
@@ -184,6 +194,8 @@ export class PhotoService {
             },
           });
         });
+        // 事务提交后入队深度预计算（本地上传与网盘导入共用）
+        await this.enqueueDepth(created.id);
         // 事务返回类型不带 include，重新查询补齐关联
         return this.get(created.id);
       } catch (error) {
@@ -244,7 +256,23 @@ export class PhotoService {
         })),
       });
     });
+    // 变体重建后强制重算深度图（旧深度图对应旧 display）
+    await this.enqueueDepth(id, { force: true });
     return this.get(id);
+  }
+
+  /** 深度预计算入队（best-effort：失败只记日志不阻断照片主流程，重启 stale 恢复兜底）。 */
+  private async enqueueDepth(
+    photoId: string,
+    opts?: { force?: boolean },
+  ): Promise<void> {
+    try {
+      await this.parallax.enqueue(photoId, opts);
+    } catch (error) {
+      this.logger.warn(
+        `深度预计算入队失败（photoId=${photoId}）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   async get(id: string): Promise<Photo> {
@@ -282,6 +310,7 @@ export class PhotoService {
     const photo = await this.prisma.photo.findUnique({
       where: { id },
       select: {
+        publicId: true,
         originalKey: true,
         renditions: { select: { key: true } },
       },
@@ -292,10 +321,13 @@ export class PhotoService {
     // 竞态第一道闸：清掉排队中的上行推送任务（照片已删，推上去是孤儿文件；
     // 上传进行中被删的场景由 pushPhoto 的 P2025 兜底，文件回到待导入状态）
     await this.netdisk.removeQueuedPushJobs([id]);
+    await this.parallax.removeQueuedJobs([id]);
     await this.prisma.photo.delete({ where: { id } });
+    // 深度图路径固定（photos/{publicId}/depth.png），并入吞错的批量清理
     await this.storage.deleteMany([
       photo.originalKey,
       ...photo.renditions.map((rendition) => rendition.key),
+      depthKey(photo.publicId),
     ]);
   }
 
@@ -304,12 +336,14 @@ export class PhotoService {
       where: { id: { in: photoIds } },
       select: {
         id: true,
+        publicId: true,
         originalKey: true,
         renditions: { select: { key: true } },
       },
     });
     // 竞态第一道闸：清掉排队中的上行推送任务（见 remove 注释）
     await this.netdisk.removeQueuedPushJobs(photos.map((photo) => photo.id));
+    await this.parallax.removeQueuedJobs(photos.map((photo) => photo.id));
     const result = await this.prisma.photo.deleteMany({
       where: { id: { in: photoIds } },
     });
@@ -317,6 +351,7 @@ export class PhotoService {
       photos.flatMap((photo) => [
         photo.originalKey,
         ...photo.renditions.map((rendition) => rendition.key),
+        depthKey(photo.publicId),
       ]),
     );
     return result.count;

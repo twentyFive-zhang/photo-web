@@ -8,6 +8,7 @@ import type {
   Album,
   AlbumPhoto,
   CreateAlbumInput,
+  DepthStatus,
   PhotoSummary,
   PublicAlbum,
   PublicAlbumSummary,
@@ -18,6 +19,7 @@ import type {
 } from "@photo/shared";
 import { Prisma } from "@prisma/client";
 import { generatePublicId, generateShareToken } from "../common/id.js";
+import { toPhotoDepth } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -242,6 +244,7 @@ export class AlbumService {
         photo: {
           include: {
             renditions: true,
+            depth: true,
             tags: { include: { tag: true } },
             memberships: {
               orderBy: { createdAt: "asc" as const },
@@ -266,6 +269,7 @@ export class AlbumService {
       height: photo.height,
       exif: (photo.exif as AlbumPhoto["exif"]) ?? null,
       renditions: photo.renditions,
+      depth: photo.depth ? toPhotoDepth(photo.depth) : null,
       tags: photo.tags.map((photoTag) => ({
         id: photoTag.tag.id,
         name: photoTag.tag.name,
@@ -460,6 +464,7 @@ export class AlbumService {
           photo: {
             include: {
               renditions: true,
+              depth: { select: { status: true, key: true } },
               tags: { include: { tag: true } },
             },
           },
@@ -490,6 +495,7 @@ export class AlbumService {
           bytes: number;
           key: string;
         }[];
+        depth: { status: DepthStatus; key: string | null } | null;
         tags: { tag: { id: string; name: string } }[];
       };
     }[];
@@ -510,6 +516,10 @@ export class AlbumService {
         bytes: rendition.bytes,
         url: this.storage.publicUrl(rendition.key),
       })),
+      depthUrl:
+        photo.depth?.status === "READY" && photo.depth.key
+          ? this.storage.publicUrl(photo.depth.key)
+          : null,
       tags: photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
     }));
 
