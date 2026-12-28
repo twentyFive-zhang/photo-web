@@ -563,7 +563,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               params,
             })
           }
-          params={parallaxPhoto.parallax}
+          params={parallaxPhoto.parallax ?? null}
           rebuildPending={rebuildDepthMutation.isPending}
           savePending={saveParallaxMutation.isPending}
           src={parallax.src}

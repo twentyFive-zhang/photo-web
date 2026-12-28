@@ -15,7 +15,7 @@ export interface ParallaxViewerProps {
   alt: string;
   depthStatus: DepthStatus | null;
   depthError: string | null;
-  params: PhotoParallax;
+  params?: PhotoParallax | null;
   onClose: () => void;
   onRebuildDepth: () => void;
   rebuildPending: boolean;
@@ -62,9 +62,11 @@ export function ParallaxViewer({
   savePending,
 }: ParallaxViewerProps) {
   const [effectEnabled, setEffectEnabled] = useState(true);
-  const [strength, setStrength] = useState(params.strength ?? DEFAULT_STRENGTH);
+  const [strength, setStrength] = useState(
+    params?.strength ?? DEFAULT_STRENGTH,
+  );
   const [focusDepth, setFocusDepth] = useState(
-    params.focusDepth ?? DEFAULT_FOCUS_DEPTH,
+    params?.focusDepth ?? DEFAULT_FOCUS_DEPTH,
   );
   const [fallbackState, setFallbackState] = useState<
     "error" | "unsupported" | null
@@ -253,7 +255,8 @@ export function ParallaxViewer({
                 </span>
               </span>
               <input
-                className="w-full accent-neutral-100"
+                className="w-full accent-neutral-100 disabled:opacity-50"
+                disabled={savePending}
                 max={0.3}
                 min={0}
                 onChange={(event) => setStrength(Number(event.target.value))}
@@ -271,7 +274,8 @@ export function ParallaxViewer({
                 </span>
               </span>
               <input
-                className="w-full accent-neutral-100"
+                className="w-full accent-neutral-100 disabled:opacity-50"
+                disabled={savePending}
                 max={1}
                 min={0}
                 onChange={(event) => setFocusDepth(Number(event.target.value))}

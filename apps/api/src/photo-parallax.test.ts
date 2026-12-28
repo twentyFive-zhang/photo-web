@@ -169,7 +169,8 @@ describe("PhotoService.update parallax 列映射", () => {
       parallax: { strength: 0.12 },
     });
 
-    expect(updates[0].data).toEqual({ parallaxStrength: 0.12 });
+    expect(updates[0].data).toStrictEqual({ parallaxStrength: 0.12 });
+    expect("parallaxFocusDepth" in updates[0].data).toBe(false);
     expect(photo.parallax).toEqual({ strength: 0.12, focusDepth: null });
   });
 
@@ -180,7 +181,8 @@ describe("PhotoService.update parallax 列映射", () => {
       parallax: { focusDepth: null },
     });
 
-    expect(updates[0].data).toEqual({ parallaxFocusDepth: null });
+    expect(updates[0].data).toStrictEqual({ parallaxFocusDepth: null });
+    expect("parallaxStrength" in updates[0].data).toBe(false);
     expect(photo.parallax).toEqual({ strength: null, focusDepth: null });
   });
 
@@ -191,11 +193,25 @@ describe("PhotoService.update parallax 列映射", () => {
       parallax: { strength: 0.2, focusDepth: 0.7 },
     });
 
-    expect(updates[0].data).toEqual({
+    expect(updates[0].data).toStrictEqual({
       parallaxStrength: 0.2,
       parallaxFocusDepth: 0.7,
     });
     expect(photo.parallax).toEqual({ strength: 0.2, focusDepth: 0.7 });
+  });
+
+  test("falsy 边界：strength 0 / focusDepth 0 两列都写入 0", async () => {
+    const { service, updates } = makePhotoService();
+
+    const photo = await service.update("photo-1", {
+      parallax: { strength: 0, focusDepth: 0 },
+    });
+
+    expect(updates[0].data).toStrictEqual({
+      parallaxStrength: 0,
+      parallaxFocusDepth: 0,
+    });
+    expect(photo.parallax).toEqual({ strength: 0, focusDepth: 0 });
   });
 
   test("省略 parallax：不写视差列，既有值保留", async () => {
@@ -207,7 +223,7 @@ describe("PhotoService.update parallax 列映射", () => {
 
     const photo = await service.update("photo-1", { title: "新标题" });
 
-    expect(updates[0].data).toEqual({ title: "新标题" });
+    expect(updates[0].data).toStrictEqual({ title: "新标题" });
     expect("parallaxStrength" in updates[0].data).toBe(false);
     expect("parallaxFocusDepth" in updates[0].data).toBe(false);
     expect(photo.parallax).toEqual({ strength: 0.1, focusDepth: 0.8 });
