@@ -21,10 +21,17 @@ function ensureParallaxDefined(): Promise<void> {
   return definePromise;
 }
 
+export interface ParallaxParams {
+  strength: number | null;
+  focusDepth: number | null;
+}
+
 export interface ParallaxViewerProps {
   src: string;
   depthSrc: string;
   alt: string;
+  /** 照片视差参数；null/未传 = 组件默认（仅非 null 项拼成属性）。 */
+  params?: ParallaxParams | null;
   onClose: () => void;
 }
 
@@ -33,10 +40,19 @@ export function ParallaxViewer({
   src,
   depthSrc,
   alt,
+  params,
   onClose,
 }: ParallaxViewerProps) {
   const [effectEnabled, setEffectEnabled] = useState(true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  const parallaxAttrs: { strength?: number; "focus-depth"?: number } = {};
+  if (params?.strength != null) {
+    parallaxAttrs.strength = params.strength;
+  }
+  if (params?.focusDepth != null) {
+    parallaxAttrs["focus-depth"] = params.focusDepth;
+  }
 
   useEffect(() => {
     void ensureParallaxDefined();
@@ -112,6 +128,7 @@ export function ParallaxViewer({
         >
           {effectEnabled ? (
             <img-auto-parallax
+              {...parallaxAttrs}
               alt={alt}
               className="block h-full w-full object-contain"
               src={src}

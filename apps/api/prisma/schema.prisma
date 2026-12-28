@@ -100,6 +100,9 @@ model Photo {
   width       Int
   height      Int
   exif        Json?
+  // 视差可调参数（img-auto-parallax 方案 E M3）；null = 组件默认 0.03 / 0.5
+  parallaxStrength   Float?
+  parallaxFocusDepth Float?
   // 已推送到百度网盘的文件 fs_id（字符串存 uint64 防精度丢失）；null = 未同步
   netdiskFsId String?  @unique
   // 网盘文件完整路径——仅作可修正缓存（管理员可在网盘 App 内自由移动/改名，

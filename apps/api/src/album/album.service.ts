@@ -19,7 +19,7 @@ import type {
 } from "@photo/shared";
 import { Prisma } from "@prisma/client";
 import { generatePublicId, generateShareToken } from "../common/id.js";
-import { toPhotoDepth } from "../parallax/parallax.mapper.js";
+import { toPhotoDepth, toPhotoParallax } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -270,6 +270,7 @@ export class AlbumService {
       exif: (photo.exif as AlbumPhoto["exif"]) ?? null,
       renditions: photo.renditions,
       depth: photo.depth ? toPhotoDepth(photo.depth) : null,
+      parallax: toPhotoParallax(photo),
       tags: photo.tags.map((photoTag) => ({
         id: photoTag.tag.id,
         name: photoTag.tag.name,
@@ -487,6 +488,8 @@ export class AlbumService {
         width: number;
         height: number;
         exif: unknown;
+        parallaxStrength: number | null;
+        parallaxFocusDepth: number | null;
         renditions: {
           variant: "THUMB" | "DISPLAY";
           format: "WEBP" | "JPEG";
@@ -520,6 +523,7 @@ export class AlbumService {
         photo.depth?.status === "READY" && photo.depth.key
           ? this.storage.publicUrl(photo.depth.key)
           : null,
+      parallax: toPhotoParallax(photo),
       tags: photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
     }));
 

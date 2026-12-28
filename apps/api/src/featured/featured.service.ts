@@ -4,6 +4,7 @@ import type {
   PublicFeaturedPhoto,
   SetFeaturedInput,
 } from "@photo/shared";
+import { toPhotoParallax } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -124,6 +125,7 @@ export class FeaturedService {
         item.photo.depth?.status === "READY" && item.photo.depth.key
           ? this.storage.publicUrl(item.photo.depth.key)
           : null,
+      parallax: toPhotoParallax(item.photo),
       tags: item.photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
       album: item.photo.memberships[0]?.album ?? null,
     }));

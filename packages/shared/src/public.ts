@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { imageFormatSchema, photoVariantSchema } from "./photo.js";
+import {
+  imageFormatSchema,
+  photoParallaxSchema,
+  photoVariantSchema,
+} from "./photo.js";
 import { tagSchema } from "./tag.js";
 
 /** 公开端展示用 rendition（带完整 URL；API 按 CDN_BASE_URL 计算）。 */
@@ -28,6 +32,8 @@ export const publicPhotoSchema = z.object({
   renditions: z.array(publicRenditionSchema),
   /** 预计算深度图 URL（灰度 PNG，near=亮）；未就绪 / 无深度图为 null。 */
   depthUrl: z.string().nullable(),
+  /** 视差可调参数（恒为对象，值可为 null = 组件默认）。 */
+  parallax: photoParallaxSchema,
   tags: z.array(tagSchema),
 });
 export type PublicPhoto = z.infer<typeof publicPhotoSchema>;

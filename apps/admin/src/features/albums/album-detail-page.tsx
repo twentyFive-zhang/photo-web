@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -81,8 +81,8 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const [showPicker, setShowPicker] = useState(false);
   const [viewing, setViewing] = useState<number | null>(null);
   const [parallax, setParallax] = useState<{
+    photoId: string;
     src: string;
-    depthSrc: string;
     alt: string;
   } | null>(null);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -236,10 +236,20 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   });
 
   const photos = photosQuery.data ?? [];
+  const parallaxPhoto = parallax
+    ? (photos.find((photo) => photo.id === parallax.photoId) ?? null)
+    : null;
   const memberIds = useMemo(
     () => new Set(photos.map((photo) => photo.id)),
     [photos],
   );
+
+  // 照片被删后关闭视差查看器（invalidate 后 photos 不再含该照片）
+  useEffect(() => {
+    if (parallax && !parallaxPhoto) {
+      setParallax(null);
+    }
+  }, [parallax, parallaxPhoto]);
 
   /** 从网盘重建展示变体（本地 thumb/display 丢失或损坏时修复，ADR 0005）。 */
   const rebuildMutation = useMutation({
@@ -273,13 +283,45 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     reorderMutation.mutate(next.map((photo) => photo.id));
   }
 
+  /** 重算深度图：强制新代入队 parallax-depth（M1 已有接口）。 */
+  const rebuildDepthMutation = useMutation({
+    mutationFn: (photoId: string) =>
+      apiFetch(`/admin/photos/${photoId}/rebuild-depth`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      toast.success("已入队重算深度图");
+      invalidate();
+    },
+    onError: fail,
+  });
+
+  /** 保存照片视差参数；null = 恢复组件默认（两列清空）。 */
+  const saveParallaxMutation = useMutation({
+    mutationFn: ({
+      photoId,
+      params,
+    }: {
+      photoId: string;
+      params: { strength: number; focusDepth: number } | null;
+    }) =>
+      apiFetch(`/admin/photos/${photoId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ parallax: params }),
+      }),
+    onSuccess: (_data, { params }) => {
+      toast.success(params === null ? "已恢复默认参数" : "视差参数已保存");
+      invalidate();
+    },
+    onError: fail,
+  });
+
   function openParallax(photo: AlbumPhotoRow) {
     const display = photo.renditions.find((r) => r.variant === "DISPLAY");
-    const depthKey = photo.depth?.status === "READY" ? photo.depth.key : null;
-    if (!display || !depthKey) return;
+    if (!display) return;
     setParallax({
+      photoId: photo.id,
       src: mediaUrl(display.key),
-      depthSrc: mediaUrl(depthKey),
       alt: photo.title ?? "照片",
     });
   }
@@ -502,12 +544,28 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         />
       )}
 
-      {/* 视差渲染全屏查看器 */}
-      {parallax && (
+      {/* 视差渲染全屏查看器（未就绪走在线预览，可调参并保存） */}
+      {parallax && parallaxPhoto && (
         <ParallaxViewer
           alt={parallax.alt}
-          depthSrc={parallax.depthSrc}
+          depthError={parallaxPhoto.depth?.error ?? null}
+          depthSrc={
+            parallaxPhoto.depth?.status === "READY" && parallaxPhoto.depth.key
+              ? mediaUrl(parallaxPhoto.depth.key)
+              : null
+          }
+          depthStatus={parallaxPhoto.depth?.status ?? null}
           onClose={() => setParallax(null)}
+          onRebuildDepth={() => rebuildDepthMutation.mutate(parallaxPhoto.id)}
+          onSaveParams={(params) =>
+            saveParallaxMutation.mutate({
+              photoId: parallaxPhoto.id,
+              params,
+            })
+          }
+          params={parallaxPhoto.parallax ?? null}
+          rebuildPending={rebuildDepthMutation.isPending}
+          savePending={saveParallaxMutation.isPending}
           src={parallax.src}
         />
       )}
@@ -536,10 +594,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         {photos.map((photo, index) => {
           const url = thumbUrl(photo);
           const display = photo.renditions.find((r) => r.variant === "DISPLAY");
-          const canParallax =
-            photo.depth?.status === "READY" &&
-            Boolean(photo.depth.key) &&
-            display !== undefined;
+          const canParallax = display !== undefined;
           const isSelected = selected.has(photo.id);
           const isCover = album?.coverPhotoId === photo.id;
           return (

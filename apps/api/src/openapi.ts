@@ -265,7 +265,7 @@ export function buildOpenApiDocument(): OpenApiDocument {
   registry.registerPath({
     method: "patch",
     path: "/api/admin/photos/{id}",
-    summary: "更新照片标题/说明",
+    summary: "更新照片标题/说明/视差参数",
     tags: ["photos"],
     request: {
       params: z.object({ id: z.string() }),
