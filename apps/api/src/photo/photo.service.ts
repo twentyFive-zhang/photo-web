@@ -20,7 +20,7 @@ import { generatePublicId } from "../common/id.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { NetdiskSyncService } from "../netdisk/netdisk-sync.service.js";
 import { depthKey } from "../parallax/parallax.constants.js";
-import { toPhotoDepth } from "../parallax/parallax.mapper.js";
+import { toPhotoDepth, toPhotoParallax } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ParallaxService } from "../parallax/parallax.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -67,9 +67,31 @@ function toPhoto(photo: PhotoWithRelations): Photo {
     exif: (photo.exif as Photo["exif"]) ?? null,
     renditions: photo.renditions,
     depth: photo.depth ? toPhotoDepth(photo.depth) : null,
+    parallax: toPhotoParallax(photo),
     tags: photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
     createdAt: photo.createdAt.toISOString(),
     updatedAt: photo.updatedAt.toISOString(),
+  };
+}
+
+/** updatePhotoInput.parallax 语义 → Photo 视差列写入数据。 */
+function toParallaxColumns(parallax: UpdatePhotoInput["parallax"]): {
+  parallaxStrength?: number | null;
+  parallaxFocusDepth?: number | null;
+} {
+  if (parallax === undefined) {
+    return {};
+  }
+  if (parallax === null) {
+    return { parallaxStrength: null, parallaxFocusDepth: null };
+  }
+  return {
+    ...(parallax.strength !== undefined
+      ? { parallaxStrength: parallax.strength }
+      : {}),
+    ...(parallax.focusDepth !== undefined
+      ? { parallaxFocusDepth: parallax.focusDepth }
+      : {}),
   };
 }
 
@@ -293,6 +315,7 @@ export class PhotoService {
         data: {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.caption !== undefined ? { caption: input.caption } : {}),
+          ...toParallaxColumns(input.parallax),
         },
         include: photoInclude,
       })
