@@ -10,6 +10,9 @@ declare module "react" {
         src?: string;
         "src-depth"?: string;
         alt?: string;
+        strength?: number | string;
+        "focus-depth"?: number | string;
+        cutoff?: number | string;
       };
     }
   }

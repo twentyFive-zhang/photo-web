@@ -48,6 +48,13 @@ export const photoDepthSchema = z.object({
 });
 export type PhotoDepth = z.infer<typeof photoDepthSchema>;
 
+/** 照片视差可调参数（null = 组件默认 0.03 / 0.5）。 */
+export const photoParallaxSchema = z.object({
+  strength: z.number().nullable(),
+  focusDepth: z.number().nullable(),
+});
+export type PhotoParallax = z.infer<typeof photoParallaxSchema>;
+
 /**
  * 后台照片视图。照片独立于专辑（ADR 0006）：albums 为成员关系摘要
  * （一张照片可属多个专辑，也可不属于任何专辑）；排序是成员关系的属性，
@@ -69,6 +76,8 @@ export const photoSchema = z.object({
   renditions: z.array(photoRenditionSchema),
   /** 深度图预计算状态（未入队/历史照片为 null）。 */
   depth: photoDepthSchema.nullable(),
+  /** 视差可调参数（后台视图恒为对象，值可为 null = 组件默认）。 */
+  parallax: photoParallaxSchema,
   tags: z.array(tagSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -78,6 +87,24 @@ export type Photo = z.infer<typeof photoSchema>;
 export const updatePhotoInputSchema = z.object({
   title: z.string().max(200, "标题最长 200 字").nullable().optional(),
   caption: z.string().max(2000, "说明最长 2000 字").nullable().optional(),
+  /** undefined 不改；null 两项全部重置为默认；对象里给出的键才改（值 null 表示重置该项）。 */
+  parallax: z
+    .object({
+      strength: z
+        .number()
+        .min(0, "strength 范围 0–0.3")
+        .max(0.3, "strength 范围 0–0.3")
+        .nullable()
+        .optional(),
+      focusDepth: z
+        .number()
+        .min(0, "focusDepth 范围 0–1")
+        .max(1, "focusDepth 范围 0–1")
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
 });
 export type UpdatePhotoInput = z.infer<typeof updatePhotoInputSchema>;
 

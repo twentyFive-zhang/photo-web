@@ -2,17 +2,22 @@
 
 import { Sparkles } from "lucide-react";
 import { useState } from "react";
-import { ParallaxViewer } from "@/components/parallax-viewer";
+import {
+  type ParallaxParams,
+  ParallaxViewer,
+} from "@/components/parallax-viewer";
 
 /** 照片详情页的「视差渲染」入口按钮（按钮 + 全屏查看器）。 */
 export function ParallaxPhotoButton({
   src,
   depthSrc,
   alt,
+  params,
 }: {
   src: string;
   depthSrc: string;
   alt: string;
+  params?: ParallaxParams | null;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -32,6 +37,7 @@ export function ParallaxPhotoButton({
           alt={alt}
           depthSrc={depthSrc}
           onClose={() => setOpen(false)}
+          params={params}
           src={src}
         />
       )}

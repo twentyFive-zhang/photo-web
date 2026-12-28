@@ -88,6 +88,7 @@ async function PhotoContent({ params }: PageProps) {
             <ParallaxPhotoButton
               alt={photo.title ?? "照片"}
               depthSrc={photo.depthUrl}
+              params={photo.parallax}
               src={display}
             />
           )}

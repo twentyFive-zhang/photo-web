@@ -200,6 +200,7 @@ export function PhotoGallery({
           alt={parallaxPhoto.title ?? "照片"}
           depthSrc={parallaxDepthSrc}
           onClose={() => setParallaxIndex(null)}
+          params={parallaxPhoto.parallax}
           src={parallaxSrc}
         />
       )}
