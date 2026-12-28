@@ -1,3 +1,4 @@
+import type { PhotoDepth } from "@photo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Cloud, FolderOpen, Settings, Star } from "lucide-react";
@@ -64,6 +65,8 @@ export interface AlbumPhotoRow {
     width: number;
     height: number;
   }[];
+  /** 深度图预计算记录（M1 起后台行带 depth；READY 且有 key 才可播视差）。 */
+  depth: PhotoDepth | null;
   sortOrder: number;
 }
 

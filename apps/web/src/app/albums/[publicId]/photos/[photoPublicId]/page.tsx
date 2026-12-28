@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { ParallaxPhotoButton } from "@/components/parallax-photo-button";
 import { fetchApi } from "@/lib/fetch-api";
 import { exifLine, renditionUrl } from "@/lib/photo";
 
@@ -82,7 +83,16 @@ async function PhotoContent({ params }: PageProps) {
         >
           ← {album.title}
         </Link>
-        <span className="text-sm text-neutral-500">{counter}</span>
+        <div className="flex items-center gap-3">
+          {display && photo.depthUrl && (
+            <ParallaxPhotoButton
+              alt={photo.title ?? "照片"}
+              depthSrc={photo.depthUrl}
+              src={display}
+            />
+          )}
+          <span className="text-sm text-neutral-500">{counter}</span>
+        </div>
       </header>
 
       {display && (

@@ -1,8 +1,9 @@
 "use client";
 
 import type { PublicPhoto } from "@photo/shared";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Sparkles, X, ZoomIn } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { ParallaxViewer } from "@/components/parallax-viewer";
 import { exifLine, renditionUrl } from "@/lib/photo";
 
 export function PhotoGallery({
@@ -13,6 +14,7 @@ export function PhotoGallery({
   photos: PublicPhoto[];
 }) {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [parallaxIndex, setParallaxIndex] = useState<number | null>(null);
 
   const close = useCallback(() => setSelectedIndex(null), []);
   const prev = useCallback(
@@ -42,6 +44,11 @@ export function PhotoGallery({
   }, [close, next, prev, selectedIndex]);
 
   const selected = selectedIndex === null ? null : photos[selectedIndex];
+  const parallaxPhoto = parallaxIndex === null ? null : photos[parallaxIndex];
+  const parallaxDepthSrc = parallaxPhoto?.depthUrl ?? null;
+  const parallaxSrc = parallaxPhoto
+    ? renditionUrl(parallaxPhoto, "DISPLAY")
+    : null;
 
   return (
     <>
@@ -49,13 +56,17 @@ export function PhotoGallery({
         {photos.map((photo, index) => {
           const thumb = renditionUrl(photo, "THUMB");
           return (
-            <li key={photo.publicId}>
+            <li
+              className="group relative overflow-hidden rounded-xl bg-neutral-900"
+              key={photo.publicId}
+            >
               {/* 原生链接直达照片页（无 JS 也能用）；JS 正常时拦截为灯箱 */}
               <a
-                className="block w-full overflow-hidden rounded-xl bg-neutral-900"
+                className="block w-full"
                 href={`/albums/${albumPublicId}/photos/${photo.publicId}`}
                 onClick={(event) => {
                   event.preventDefault();
+                  setParallaxIndex(null);
                   setSelectedIndex(index);
                 }}
               >
@@ -69,6 +80,40 @@ export function PhotoGallery({
                   />
                 )}
               </a>
+
+              {/* 双入口：大图预览/视差渲染，移动端无 hover 也常显 */}
+              <div className="absolute top-2 right-2 flex items-center gap-1.5">
+                <button
+                  aria-label="大图预览"
+                  className="rounded-full border border-neutral-700 bg-black/60 p-2 text-neutral-100 backdrop-blur transition-colors hover:border-neutral-400 hover:bg-black/80"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setParallaxIndex(null);
+                    setSelectedIndex(index);
+                  }}
+                  title="大图预览"
+                  type="button"
+                >
+                  <ZoomIn size={15} />
+                </button>
+                {photo.depthUrl && (
+                  <button
+                    aria-label="视差渲染"
+                    className="rounded-full border border-neutral-700 bg-black/60 p-2 text-neutral-100 backdrop-blur transition-colors hover:border-neutral-400 hover:bg-black/80"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSelectedIndex(null);
+                      setParallaxIndex(index);
+                    }}
+                    title="视差渲染"
+                    type="button"
+                  >
+                    <Sparkles size={15} />
+                  </button>
+                )}
+              </div>
             </li>
           );
         })}
@@ -147,6 +192,15 @@ export function PhotoGallery({
             {selected.caption && <p>{selected.caption}</p>}
           </footer>
         </div>
+      )}
+
+      {parallaxPhoto && parallaxDepthSrc && parallaxSrc && (
+        <ParallaxViewer
+          alt={parallaxPhoto.title ?? "照片"}
+          depthSrc={parallaxDepthSrc}
+          onClose={() => setParallaxIndex(null)}
+          src={parallaxSrc}
+        />
       )}
     </>
   );
