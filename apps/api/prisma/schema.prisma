@@ -45,6 +45,14 @@ enum ImportItemStatus {
   FAILED
 }
 
+// 照片深度图预计算状态（img-auto-parallax 方案 E M1，JIANGLIUER-528）
+enum DepthStatus {
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+}
+
 model Album {
   id           String     @id @default(cuid())
   publicId     String     @unique
@@ -107,6 +115,27 @@ model Photo {
   featured      FeaturedPhoto?
   importItems   ImportItem[]
   pushFailure   NetdiskPushFailure?
+  depth         PhotoDepth?
+}
+
+/// 深度图预计算记录（img-auto-parallax 方案 E M1，JIANGLIUER-528）：
+/// 一张照片一条，key 指向灰度 PNG（near=亮）；status 驱动公开端 depthUrl 输出。
+model PhotoDepth {
+  id         String      @id @default(cuid())
+  photoId    String      @unique
+  status     DepthStatus @default(QUEUED)
+  key        String?
+  width      Int?
+  height     Int?
+  bytes      Int?
+  model      String?
+  levels     Int         @default(128)
+  resolution Int         @default(518)
+  error      String?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  photo Photo @relation(fields: [photoId], references: [id], onDelete: Cascade)
 }
 
 model PhotoRendition {

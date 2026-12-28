@@ -90,8 +90,10 @@ export {
 } from "./netdisk.js";
 export type {
   BatchDeletePhotosInput,
+  DepthStatus,
   ImageFormat,
   Photo,
+  PhotoDepth,
   PhotoRendition,
   PhotoVariant,
   SetPhotoTagsInput,
@@ -99,7 +101,9 @@ export type {
 } from "./photo.js";
 export {
   batchDeletePhotosInputSchema,
+  depthStatusSchema,
   imageFormatSchema,
+  photoDepthSchema,
   photoRenditionSchema,
   photoSchema,
   photoVariantSchema,

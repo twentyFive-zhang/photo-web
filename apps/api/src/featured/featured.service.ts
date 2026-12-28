@@ -90,6 +90,7 @@ export class FeaturedService {
         photo: {
           include: {
             renditions: true,
+            depth: { select: { status: true, key: true } },
             tags: { include: { tag: true } },
             memberships: {
               orderBy: { createdAt: "asc" as const },
@@ -119,6 +120,10 @@ export class FeaturedService {
         bytes: rendition.bytes,
         url: this.storage.publicUrl(rendition.key),
       })),
+      depthUrl:
+        item.photo.depth?.status === "READY" && item.photo.depth.key
+          ? this.storage.publicUrl(item.photo.depth.key)
+          : null,
       tags: item.photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
       album: item.photo.memberships[0]?.album ?? null,
     }));
