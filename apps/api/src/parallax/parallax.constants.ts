@@ -14,9 +14,12 @@ export const DEPTH_MAP_SIZE = "model" as const;
 /** 输出灰度级数（2–256）。 */
 export const DEPTH_LEVELS = 128;
 
-/** BullMQ jobId：同一照片同一时刻只保留一个深度任务（重复 enqueue 幂等去重）。 */
-export function depthJobId(photoId: string): string {
-  return `depth-${photoId}`;
+/** 队列操作有界超时：Redis 离线时 ioredis 命令会无限挂起，入队/清理不能拖死 HTTP。 */
+export const QUEUE_OP_TIMEOUT_MS = 3_000;
+
+/** BullMQ jobId：每代 revision 唯一（新代不与 active 旧代撞 id；同代重入队幂等去重）。 */
+export function depthJobId(photoId: string, revision: number): string {
+  return `depth-${photoId}-r${revision}`;
 }
 
 /** 深度图产物存储 key（灰度 PNG，near=亮）。 */

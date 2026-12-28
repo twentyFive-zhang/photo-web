@@ -124,6 +124,8 @@ model PhotoDepth {
   id         String      @id @default(cuid())
   photoId    String      @unique
   status     DepthStatus @default(QUEUED)
+  // 代际：每次 enqueue 自增；jobId 与条件回写都带 revision，新代不会被旧 active 任务吞掉
+  revision   Int         @default(0)
   key        String?
   width      Int?
   height     Int?

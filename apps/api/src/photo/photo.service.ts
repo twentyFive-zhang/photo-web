@@ -19,6 +19,7 @@ import { BaiduDownloadService } from "../baidu/baidu-download.service.js";
 import { generatePublicId } from "../common/id.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { NetdiskSyncService } from "../netdisk/netdisk-sync.service.js";
+import { depthKey } from "../parallax/parallax.constants.js";
 import { toPhotoDepth } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ParallaxService } from "../parallax/parallax.service.js";
@@ -309,9 +310,9 @@ export class PhotoService {
     const photo = await this.prisma.photo.findUnique({
       where: { id },
       select: {
+        publicId: true,
         originalKey: true,
         renditions: { select: { key: true } },
-        depth: { select: { key: true } },
       },
     });
     if (!photo) {
@@ -322,12 +323,11 @@ export class PhotoService {
     await this.netdisk.removeQueuedPushJobs([id]);
     await this.parallax.removeQueuedJobs([id]);
     await this.prisma.photo.delete({ where: { id } });
-    if (photo.depth?.key) {
-      await this.storage.deleteIfExists(photo.depth.key);
-    }
+    // 深度图路径固定（photos/{publicId}/depth.png），并入吞错的批量清理
     await this.storage.deleteMany([
       photo.originalKey,
       ...photo.renditions.map((rendition) => rendition.key),
+      depthKey(photo.publicId),
     ]);
   }
 
@@ -336,9 +336,9 @@ export class PhotoService {
       where: { id: { in: photoIds } },
       select: {
         id: true,
+        publicId: true,
         originalKey: true,
         renditions: { select: { key: true } },
-        depth: { select: { key: true } },
       },
     });
     // 竞态第一道闸：清掉排队中的上行推送任务（见 remove 注释）
@@ -347,15 +347,11 @@ export class PhotoService {
     const result = await this.prisma.photo.deleteMany({
       where: { id: { in: photoIds } },
     });
-    for (const photo of photos) {
-      if (photo.depth?.key) {
-        await this.storage.deleteIfExists(photo.depth.key);
-      }
-    }
     await this.storage.deleteMany(
       photos.flatMap((photo) => [
         photo.originalKey,
         ...photo.renditions.map((rendition) => rendition.key),
+        depthKey(photo.publicId),
       ]),
     );
     return result.count;

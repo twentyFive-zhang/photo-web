@@ -2,7 +2,6 @@ import { Processor, WorkerHost } from "@nestjs/bullmq";
 import { Logger } from "@nestjs/common";
 import type { Job } from "bullmq";
 import sharp from "sharp";
-import { isMissingRecordError } from "../common/prisma-errors.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -22,9 +21,9 @@ import { ParallaxInferenceService } from "./parallax-inference.service.js";
 
 /**
  * 深度图预计算 worker（queue parallax-depth，concurrency 1）：
- * PROCESSING → 读 DISPLAY WebP → sharp 转 PNG → 推理线程生成深度图 PNG →
- * 落存储 photos/{publicId}/depth.png → markReady。任一步失败 markFailed 并抛错
- * 交给 BullMQ 重试（最终失败后 PhotoDepth 停在 FAILED）。
+ * revision 校验 → PROCESSING → 读 DISPLAY WebP → sharp 转 PNG → 推理线程生成
+ * 深度图 PNG → 落存储 photos/{publicId}/depth.png → markReady（带 revision 条件）。
+ * 过代任务直接 stale-skip；中间 attempt 失败只记 error 文案，重试耗尽才写 FAILED。
  */
 @Processor(PARALLAX_QUEUE, { concurrency: 1 })
 export class ParallaxProcessor extends WorkerHost {
@@ -40,30 +39,31 @@ export class ParallaxProcessor extends WorkerHost {
   }
 
   async process(job: Job<DepthJobPayload>): Promise<void> {
-    const { photoId } = job.data;
+    const { photoId, revision } = job.data;
     try {
       const photo = await this.prisma.photo.findUnique({
         where: { id: photoId },
-        select: { publicId: true },
+        select: { publicId: true, depth: { select: { revision: true } } },
       });
       if (!photo) {
         this.logger.warn(`照片不存在，跳过深度预计算（${photoId}）`);
         return;
       }
+      if (!photo.depth || photo.depth.revision !== revision) {
+        this.logger.log(
+          `深度任务已过代（当前 r${photo.depth?.revision ?? "-"}，任务 r${revision}），跳过（${photoId}）`,
+        );
+        return;
+      }
 
-      const processing = await this.prisma.photoDepth
-        .update({
-          where: { photoId },
-          data: { status: "PROCESSING", error: null },
-        })
-        .catch((error: unknown) => {
-          if (!isMissingRecordError(error)) {
-            throw error;
-          }
-          return null;
-        });
-      if (!processing) {
-        this.logger.warn(`深度记录不存在（照片已删），跳过（${photoId}）`);
+      const processing = await this.prisma.photoDepth.updateMany({
+        where: { photoId, revision },
+        data: { status: "PROCESSING", error: null },
+      });
+      if (processing.count !== 1) {
+        this.logger.log(
+          `深度记录已过代或已删除，跳过（${photoId} r${revision}）`,
+        );
         return;
       }
 
@@ -74,7 +74,7 @@ export class ParallaxProcessor extends WorkerHost {
       const result = await this.inference.run(png);
       const key = depthKey(photo.publicId);
       await this.storage.put(key, Buffer.from(result.png));
-      await this.parallax.markReady(photoId, {
+      await this.parallax.markReady(photoId, revision, {
         key,
         width: result.width,
         height: result.height,
@@ -85,10 +85,14 @@ export class ParallaxProcessor extends WorkerHost {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`深度预计算失败（${photoId}）：${message}`);
-      await this.parallax.markFailed(photoId, error).catch((markError) => {
+      this.logger.warn(`深度预计算失败（${photoId} r${revision}）：${message}`);
+      const isFinalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      const mark = isFinalAttempt
+        ? this.parallax.markFailed(photoId, revision, error)
+        : this.parallax.recordAttemptError(photoId, revision, error);
+      await mark.catch((markError: unknown) => {
         this.logger.error(
-          `深度失败状态回写失败（${photoId}）：${markError instanceof Error ? markError.message : String(markError)}`,
+          `深度失败状态回写失败（${photoId} r${revision}）：${markError instanceof Error ? markError.message : String(markError)}`,
         );
       });
       throw error;

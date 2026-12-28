@@ -33,6 +33,8 @@ export const photoDepthSchema = z.object({
   id: z.string(),
   photoId: z.string(),
   status: depthStatusSchema,
+  /** 代际（每次重新入队自增；防旧 active 任务覆盖新结果）。 */
+  revision: z.number().int(),
   key: z.string().nullable(),
   width: z.number().int().nullable(),
   height: z.number().int().nullable(),

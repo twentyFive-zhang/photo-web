@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { NotFoundException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { ParallaxService } from "./parallax.service.js";
 
 /**
  * ParallaxService 单测（JIANGLIUER-528）：
  * 假 Prisma / Storage / Queue，不碰数据库 / Redis。
- * 覆盖 stale 恢复、重复 enqueue 幂等、FAILED 重新入队、force 抢占、rebuildDepth 404。
+ * 覆盖 stale 恢复（TOCTOU 条件抢占）、代际 enqueue（active 旧代不吞 force）、
+ * FAILED 重新入队、DB 先写、超时/失败传播、removeQueuedJobs、条件回写与 P2025 清理。
  */
 
-interface FakeJob {
-  state: string;
-  remove: () => Promise<void>;
+interface UpdateManyArgs {
+  where: Record<string, unknown>;
+  data: Record<string, unknown>;
 }
 
 function makeDbDepth(photoId: string, overrides: Record<string, unknown> = {}) {
@@ -18,6 +20,7 @@ function makeDbDepth(photoId: string, overrides: Record<string, unknown> = {}) {
     id: `depth-${photoId}`,
     photoId,
     status: "QUEUED",
+    revision: 0,
     key: null,
     width: null,
     height: null,
@@ -32,31 +35,45 @@ function makeDbDepth(photoId: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+function makeP2025(): Prisma.PrismaClientKnownRequestError {
+  return new Prisma.PrismaClientKnownRequestError("记录不存在", {
+    code: "P2025",
+    clientVersion: "6.19.3",
+  });
+}
+
 function makeService(
   options: {
-    stale?: Array<{ photoId: string }>;
-    existingJob?: FakeJob | null;
+    findMany?: Array<{ photoId: string; revision: number }>;
+    /** jobId → BullMQ 状态 */
+    existingJobs?: Record<string, string>;
+    /** photoId → 入队前的 revision（缺省视为新照片 create，revision=0） */
+    revisions?: Record<string, number>;
     photo?: { id: string } | null;
-    updateError?: Error;
+    updateManyCount?: number | ((args: UpdateManyArgs) => number);
+    updateManyError?: Error;
+    photoDepthRecord?: { revision: number } | null;
+    addError?: Error;
   } = {},
 ) {
   const findManyArgs: unknown[] = [];
+  const findUniqueArgs: unknown[] = [];
   const upserts: Array<{
     where: { photoId: string };
     update: Record<string, unknown>;
     create: Record<string, unknown>;
   }> = [];
-  const updates: Array<{
-    where: { photoId: string };
-    data: Record<string, unknown>;
-  }> = [];
+  const updateManys: UpdateManyArgs[] = [];
   const adds: Array<{
     name: string;
     data: unknown;
     opts: Record<string, unknown>;
   }> = [];
-  const removedJobs: string[] = [];
+  const removedJobIds: string[] = [];
   const deletedKeys: string[] = [];
+
+  const revisions = new Map(Object.entries(options.revisions ?? {}));
+  const jobs = new Map(Object.entries(options.existingJobs ?? {}));
 
   const prisma = {
     photo: {
@@ -66,7 +83,13 @@ function makeService(
     photoDepth: {
       findMany: async (args: unknown) => {
         findManyArgs.push(args);
-        return options.stale ?? [];
+        return options.findMany ?? [];
+      },
+      findUnique: async (args: unknown) => {
+        findUniqueArgs.push(args);
+        return options.photoDepthRecord === undefined
+          ? { revision: 0 }
+          : options.photoDepthRecord;
       },
       upsert: async (args: {
         where: { photoId: string };
@@ -74,20 +97,22 @@ function makeService(
         create: Record<string, unknown>;
       }) => {
         upserts.push(args);
-        return makeDbDepth(args.where.photoId, {
-          ...args.create,
-          ...args.update,
-        });
+        const previous = revisions.get(args.where.photoId);
+        const revision = previous === undefined ? 0 : previous + 1;
+        revisions.set(args.where.photoId, revision);
+        const base = previous === undefined ? args.create : args.update;
+        return makeDbDepth(args.where.photoId, { ...base, revision });
       },
-      update: async (args: {
-        where: { photoId: string };
-        data: Record<string, unknown>;
-      }) => {
-        updates.push(args);
-        if (options.updateError) {
-          throw options.updateError;
+      updateMany: async (args: UpdateManyArgs) => {
+        updateManys.push(args);
+        if (options.updateManyError) {
+          throw options.updateManyError;
         }
-        return {};
+        const count =
+          typeof options.updateManyCount === "function"
+            ? options.updateManyCount(args)
+            : (options.updateManyCount ?? 1);
+        return { count };
       },
     },
   };
@@ -97,20 +122,23 @@ function makeService(
     },
   };
   const queue = {
-    getJob: async () => {
-      const job = options.existingJob;
-      if (!job) {
+    getJob: async (jobId: string) => {
+      const state = jobs.get(jobId);
+      if (state === undefined) {
         return null;
       }
       return {
-        getState: async () => job.state,
+        getState: async () => state,
         remove: async () => {
-          removedJobs.push("removed");
-          await job.remove();
+          removedJobIds.push(jobId);
+          jobs.delete(jobId);
         },
       };
     },
     add: async (name: string, data: unknown, opts: Record<string, unknown>) => {
+      if (options.addError) {
+        throw options.addError;
+      }
       adds.push({ name, data, opts });
       return {};
     },
@@ -124,18 +152,22 @@ function makeService(
   return {
     service,
     findManyArgs,
+    findUniqueArgs,
     upserts,
-    updates,
+    updateManys,
     adds,
-    removedJobs,
+    removedJobIds,
     deletedKeys,
   };
 }
 
 describe("ParallaxService 入队与恢复", () => {
-  test("stale 恢复：QUEUED/PROCESSING 全部重置 QUEUED 并重新入队", async () => {
-    const { service, findManyArgs, upserts, adds } = makeService({
-      stale: [{ photoId: "photo-1" }, { photoId: "photo-2" }],
+  test("stale 恢复：条件 updateMany 抢占后按同代 jobId 重新入队", async () => {
+    const { service, findManyArgs, updateManys, adds } = makeService({
+      findMany: [
+        { photoId: "photo-1", revision: 2 },
+        { photoId: "photo-2", revision: 0 },
+      ],
     });
 
     const recovered = await service.recoverStale();
@@ -143,24 +175,96 @@ describe("ParallaxService 入队与恢复", () => {
     expect(recovered).toBe(2);
     expect(findManyArgs[0]).toEqual({
       where: { status: { in: ["QUEUED", "PROCESSING"] } },
-      select: { photoId: true },
+      select: { photoId: true, revision: true },
     });
-    expect(upserts).toEqual([
+    expect(updateManys).toEqual([
       {
-        where: { photoId: "photo-1" },
-        update: { status: "QUEUED", error: null },
-        create: {
+        where: {
           photoId: "photo-1",
-          status: "QUEUED",
-          levels: 128,
-          resolution: 518,
+          revision: 2,
+          status: { in: ["QUEUED", "PROCESSING"] },
+        },
+        data: { status: "QUEUED", error: null },
+      },
+      {
+        where: {
+          photoId: "photo-2",
+          revision: 0,
+          status: { in: ["QUEUED", "PROCESSING"] },
+        },
+        data: { status: "QUEUED", error: null },
+      },
+    ]);
+    expect(adds).toEqual([
+      {
+        name: "depth",
+        data: { photoId: "photo-1", revision: 2 },
+        opts: {
+          attempts: 3,
+          backoff: { type: "exponential", delay: 5_000 },
+          removeOnComplete: true,
+          removeOnFail: true,
+          jobId: "depth-photo-1-r2",
         },
       },
       {
-        where: { photoId: "photo-2" },
-        update: { status: "QUEUED", error: null },
+        name: "depth",
+        data: { photoId: "photo-2", revision: 0 },
+        opts: {
+          attempts: 3,
+          backoff: { type: "exponential", delay: 5_000 },
+          removeOnComplete: true,
+          removeOnFail: true,
+          jobId: "depth-photo-2-r0",
+        },
+      },
+    ]);
+  });
+
+  test("stale 恢复 TOCTOU：快照后已被新代/状态变化抢先（count=0）则不 add", async () => {
+    const { service, adds, updateManys } = makeService({
+      findMany: [{ photoId: "photo-1", revision: 1 }],
+      updateManyCount: 0,
+    });
+
+    const recovered = await service.recoverStale();
+
+    expect(recovered).toBe(0);
+    expect(updateManys).toHaveLength(1);
+    expect(adds).toEqual([]);
+  });
+
+  test("onApplicationBootstrap 触发 stale 恢复", async () => {
+    const { service, adds } = makeService({
+      findMany: [{ photoId: "photo-1", revision: 3 }],
+    });
+
+    await service.onApplicationBootstrap();
+
+    expect(adds).toHaveLength(1);
+    expect(adds[0].opts.jobId).toBe("depth-photo-1-r3");
+  });
+
+  test("首次 enqueue：upsert QUEUED/revision=0/清元数据，add 带代际 jobId", async () => {
+    const { service, upserts, adds } = makeService();
+
+    const depth = await service.enqueue("photo-1");
+
+    expect(upserts).toEqual([
+      {
+        where: { photoId: "photo-1" },
+        update: {
+          status: "QUEUED",
+          error: null,
+          revision: { increment: 1 },
+          key: null,
+          width: null,
+          height: null,
+          bytes: null,
+          model: null,
+        },
         create: {
-          photoId: "photo-2",
+          photoId: "photo-1",
           status: "QUEUED",
           levels: 128,
           resolution: 518,
@@ -170,121 +274,132 @@ describe("ParallaxService 入队与恢复", () => {
     expect(adds).toEqual([
       {
         name: "depth",
-        data: { photoId: "photo-1" },
+        data: { photoId: "photo-1", revision: 0 },
         opts: {
           attempts: 3,
           backoff: { type: "exponential", delay: 5_000 },
           removeOnComplete: true,
           removeOnFail: true,
-          jobId: "depth-photo-1",
-        },
-      },
-      {
-        name: "depth",
-        data: { photoId: "photo-2" },
-        opts: {
-          attempts: 3,
-          backoff: { type: "exponential", delay: 5_000 },
-          removeOnComplete: true,
-          removeOnFail: true,
-          jobId: "depth-photo-2",
+          jobId: "depth-photo-1-r0",
         },
       },
     ]);
+    expect(depth.status).toBe("QUEUED");
+    expect(depth.revision).toBe(0);
   });
 
-  test("onApplicationBootstrap 触发 stale 恢复", async () => {
-    const { service, adds } = makeService({
-      stale: [{ photoId: "photo-1" }],
-    });
-
-    await service.onApplicationBootstrap();
-
-    expect(adds).toHaveLength(1);
-    expect(adds[0].opts.jobId).toBe("depth-photo-1");
-  });
-
-  test("重复 enqueue（已有 waiting 任务）：不删旧任务，同 jobId 交给 BullMQ 去重", async () => {
-    let removed = false;
-    const { service, adds, removedJobs } = makeService({
-      existingJob: {
-        state: "waiting",
-        remove: async () => {
-          removed = true;
-        },
-      },
+  test("重复 enqueue：revision 自增，新 jobId 入队，旧 waiting 代任务被移除", async () => {
+    const { service, adds, removedJobIds } = makeService({
+      revisions: { "photo-1": 3 },
+      existingJobs: { "depth-photo-1-r3": "waiting" },
     });
 
     const depth = await service.enqueue("photo-1");
 
-    expect(removed).toBe(false);
-    expect(removedJobs).toEqual([]);
+    expect(depth.revision).toBe(4);
+    expect(removedJobIds).toEqual(["depth-photo-1-r3"]);
     expect(adds).toHaveLength(1);
-    expect(adds[0].opts.jobId).toBe("depth-photo-1");
-    expect(depth.status).toBe("QUEUED");
+    expect(adds[0].data).toEqual({ photoId: "photo-1", revision: 4 });
+    expect(adds[0].opts.jobId).toBe("depth-photo-1-r4");
   });
 
-  test("FAILED 的照片重新入队：先移除残留 failed 任务再 add", async () => {
-    const { service, adds, removedJobs } = makeService({
-      existingJob: { state: "failed", remove: async () => undefined },
+  test("旧代 job active 时 force 重算：不删旧任务，新代 job 正常入队不被吞", async () => {
+    const { service, adds, removedJobIds } = makeService({
+      revisions: { "photo-1": 0 },
+      existingJobs: { "depth-photo-1-r0": "active" },
+    });
+
+    const depth = await service.enqueue("photo-1", { force: true });
+
+    expect(depth.revision).toBe(1);
+    expect(removedJobIds).toEqual([]);
+    expect(adds).toHaveLength(1);
+    expect(adds[0].data).toEqual({ photoId: "photo-1", revision: 1 });
+    expect(adds[0].opts.jobId).toBe("depth-photo-1-r1");
+  });
+
+  test("FAILED 的照片重新入队：移除残留 failed 的旧代任务并开新代", async () => {
+    const { service, adds, removedJobIds } = makeService({
+      revisions: { "photo-1": 0 },
+      existingJobs: { "depth-photo-1-r0": "failed" },
     });
 
     await service.enqueue("photo-1");
 
-    expect(removedJobs).toEqual(["removed"]);
+    expect(removedJobIds).toEqual(["depth-photo-1-r0"]);
     expect(adds).toHaveLength(1);
-    expect(adds[0].opts.jobId).toBe("depth-photo-1");
+    expect(adds[0].opts.jobId).toBe("depth-photo-1-r1");
   });
 
-  test("force 重算：抢占旧 waiting 任务并重新 enqueue", async () => {
-    const { service, adds, removedJobs } = makeService({
-      existingJob: { state: "waiting", remove: async () => undefined },
-    });
-
-    await service.enqueue("photo-1", { force: true });
-
-    expect(removedJobs).toEqual(["removed"]);
-    expect(adds).toHaveLength(1);
-  });
-
-  test("rebuildDepth：照片不存在抛 404，不入队", async () => {
-    const { service, adds } = makeService({ photo: null });
+  test("rebuildDepth：照片不存在抛 404，不 upsert 不入队", async () => {
+    const { service, upserts, adds } = makeService({ photo: null });
 
     await expect(service.rebuildDepth("photo-missing")).rejects.toThrow(
       NotFoundException,
     );
+    expect(upserts).toEqual([]);
     expect(adds).toEqual([]);
   });
 
-  test("rebuildDepth：照片存在按 force 入队并返回 depth 状态", async () => {
-    const { service, adds } = makeService();
+  test("rebuildDepth：照片存在按新代入队并返回 depth 状态", async () => {
+    const { service, adds } = makeService({
+      revisions: { "photo-1": 2 },
+      existingJobs: { "depth-photo-1-r2": "delayed" },
+    });
 
     const depth = await service.rebuildDepth("photo-1");
 
     expect(adds).toHaveLength(1);
-    expect(adds[0].opts.jobId).toBe("depth-photo-1");
+    expect(adds[0].data).toEqual({ photoId: "photo-1", revision: 3 });
+    expect(adds[0].opts.jobId).toBe("depth-photo-1-r3");
     expect(depth.photoId).toBe("photo-1");
     expect(depth.status).toBe("QUEUED");
+    expect(depth.revision).toBe(3);
   });
 
-  test("removeQueuedJobs：只移除 waiting/delayed 任务，活跃任务保留", async () => {
-    const activeJob = {
-      state: "active",
-      remove: async () => undefined,
-    };
-    const { service, removedJobs } = makeService({
-      existingJob: activeJob,
+  test("队列异常（Redis 离线/超时）：先写 DB QUEUED 再抛错，rebuild-depth 不挂起", async () => {
+    const { service, upserts, adds } = makeService({
+      addError: new Error("Redis 不可用"),
     });
 
-    await service.removeQueuedJobs(["photo-1"]);
-
-    expect(removedJobs).toEqual([]);
+    await expect(service.rebuildDepth("photo-1")).rejects.toThrow(
+      "Redis 不可用",
+    );
+    expect(upserts).toHaveLength(1);
+    expect(upserts[0].update).toMatchObject({
+      status: "QUEUED",
+      error: null,
+      revision: { increment: 1 },
+    });
+    expect(adds).toEqual([]);
   });
 
-  test("markReady/markFailed 写入 READY/FAILED 元数据", async () => {
-    const { service, updates } = makeService();
+  test("removeQueuedJobs：只移除 waiting/delayed，active 保留", async () => {
+    const { service, removedJobIds } = makeService({
+      findMany: [
+        { photoId: "photo-1", revision: 2 },
+        { photoId: "photo-2", revision: 0 },
+        { photoId: "photo-3", revision: 1 },
+      ],
+      existingJobs: {
+        "depth-photo-1-r2": "waiting",
+        "depth-photo-2-r0": "delayed",
+        "depth-photo-3-r1": "active",
+      },
+    });
 
-    await service.markReady("photo-1", {
+    await service.removeQueuedJobs(["photo-1", "photo-2", "photo-3"]);
+
+    expect([...removedJobIds].sort()).toEqual([
+      "depth-photo-1-r2",
+      "depth-photo-2-r0",
+    ]);
+  });
+
+  test("markReady/markFailed/recordAttemptError 带 revision 条件回写", async () => {
+    const { service, updateManys } = makeService();
+
+    await service.markReady("photo-1", 2, {
       key: "photos/pub-1/depth.png",
       width: 4,
       height: 3,
@@ -293,11 +408,12 @@ describe("ParallaxService 入队与恢复", () => {
       levels: 128,
       resolution: 518,
     });
-    await service.markFailed("photo-1", new Error("boom"));
+    await service.recordAttemptError("photo-1", 2, new Error("attempt boom"));
+    await service.markFailed("photo-1", 2, new Error("final boom"));
 
-    expect(updates).toEqual([
+    expect(updateManys).toEqual([
       {
-        where: { photoId: "photo-1" },
+        where: { photoId: "photo-1", revision: 2 },
         data: {
           status: "READY",
           key: "photos/pub-1/depth.png",
@@ -311,9 +427,80 @@ describe("ParallaxService 入队与恢复", () => {
         },
       },
       {
-        where: { photoId: "photo-1" },
-        data: { status: "FAILED", error: "boom" },
+        where: { photoId: "photo-1", revision: 2 },
+        data: { error: "attempt boom" },
+      },
+      {
+        where: { photoId: "photo-1", revision: 2 },
+        data: {
+          status: "FAILED",
+          error: "final boom",
+          key: null,
+          width: null,
+          height: null,
+          bytes: null,
+          model: null,
+        },
       },
     ]);
+  });
+
+  test("markReady 未命中且新代已上位：不动文件（不 deleteIfExists）", async () => {
+    const { service, deletedKeys, findUniqueArgs } = makeService({
+      updateManyCount: 0,
+      photoDepthRecord: { revision: 3 },
+    });
+
+    await service.markReady("photo-1", 2, {
+      key: "photos/pub-1/depth.png",
+      width: 4,
+      height: 3,
+      bytes: 12,
+      model: "depth-anything",
+      levels: 128,
+      resolution: 518,
+    });
+
+    expect(findUniqueArgs).toEqual([
+      { where: { photoId: "photo-1" }, select: { revision: true } },
+    ]);
+    expect(deletedKeys).toEqual([]);
+  });
+
+  test("markReady P2025 分支：清理刚写入的 depth 文件", async () => {
+    const { service, deletedKeys } = makeService({
+      updateManyError: makeP2025(),
+    });
+
+    await service.markReady("photo-1", 2, {
+      key: "photos/pub-1/depth.png",
+      width: 4,
+      height: 3,
+      bytes: 12,
+      model: "depth-anything",
+      levels: 128,
+      resolution: 518,
+    });
+
+    expect(deletedKeys).toEqual(["photos/pub-1/depth.png"]);
+  });
+
+  test("markReady 未命中且记录随照片删除（findUnique=null）：清理 depth 文件", async () => {
+    const { service, deletedKeys } = makeService({
+      updateManyCount: 0,
+      photoDepthRecord: null,
+    });
+
+    await service.markReady("photo-1", 2, {
+      key: "photos/pub-1/depth.png",
+      width: 4,
+      height: 3,
+      bytes: 12,
+      model: "depth-anything",
+      levels: 128,
+      resolution: 518,
+    });
+
+    expect(deletedKeys).toEqual(["photos/pub-1/depth.png"]);
   });
 });

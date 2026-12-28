@@ -7,6 +7,7 @@ export function toPhotoDepth(depth: DbPhotoDepth): PhotoDepth {
     id: depth.id,
     photoId: depth.photoId,
     status: depth.status,
+    revision: depth.revision,
     key: depth.key,
     width: depth.width,
     height: depth.height,

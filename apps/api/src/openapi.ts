@@ -16,6 +16,7 @@ import {
   netdiskScanTriggeredSchema,
   netdiskStatusSchema,
   netdiskUnmanageInputSchema,
+  photoDepthSchema,
   photoSchema,
   publicAlbumSchema,
   publicAlbumSummarySchema,
@@ -42,6 +43,7 @@ export function buildOpenApiDocument(): OpenApiDocument {
   const healthSchema = apiHealthSchema.meta({ id: "ApiHealth" });
   const album = albumSchema.meta({ id: "Album" });
   const photo = photoSchema.meta({ id: "Photo" });
+  const photoDepth = photoDepthSchema.meta({ id: "PhotoDepth" });
   const tag = tagSchema.meta({ id: "Tag" });
   const featuredItem = featuredItemSchema.meta({ id: "FeaturedItem" });
   const siteSetting = siteSettingSchema.meta({ id: "SiteSetting" });
@@ -278,6 +280,18 @@ export function buildOpenApiDocument(): OpenApiDocument {
     tags: ["photos"],
     request: { params: z.object({ id: z.string() }) },
     responses: { ...noContent(), 404: { description: "不存在" } },
+  });
+  registry.registerPath({
+    method: "post",
+    path: "/api/admin/photos/{id}/rebuild-depth",
+    summary: "强制重算照片深度图（新代入队 parallax-depth，返回 depth 状态）",
+    tags: ["photos"],
+    request: { params: z.object({ id: z.string() }) },
+    responses: {
+      ...ok(photoDepth, "已入队（PhotoDepth 状态）"),
+      404: { description: "照片不存在" },
+      503: { description: "深度任务队列暂不可用" },
+    },
   });
   registry.registerPath({
     method: "put",

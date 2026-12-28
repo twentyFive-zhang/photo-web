@@ -54,8 +54,7 @@ export class ParallaxInferenceService implements OnModuleDestroy {
     if (this.worker) {
       return this.worker;
     }
-    // 编译产物 dist/parallax/*.js 同目录；src 侧测试不会走到这里（stub 注入）
-    const worker = new Worker(new URL("./parallax.worker.js", import.meta.url));
+    const worker = this.createWorker();
     worker.on("message", (message: DepthWorkerResponse) => {
       this.handleMessage(message);
     });
@@ -73,6 +72,12 @@ export class ParallaxInferenceService implements OnModuleDestroy {
     });
     this.worker = worker;
     return worker;
+  }
+
+  /** 创建真实推理 worker（测试可覆写注入 stub，不真起 worker_threads）。 */
+  protected createWorker(): Worker {
+    // 编译产物 dist/parallax/*.js 同目录；src 侧测试不会走到这里（stub 注入）
+    return new Worker(new URL("./parallax.worker.js", import.meta.url));
   }
 
   private handleMessage(message: DepthWorkerResponse): void {
