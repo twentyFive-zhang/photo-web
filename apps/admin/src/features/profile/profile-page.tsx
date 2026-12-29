@@ -87,9 +87,10 @@ function ProfileForm() {
               <FormItem>
                 <FormLabel>昵称</FormLabel>
                 <FormControl>
+                  {/* HTML maxLength 按 UTF-16 计数：放宽到 2 倍上限避免截断 emoji，真实 20 码点由 zod 校验 */}
                   <Input
                     autoComplete="nickname"
-                    maxLength={NICKNAME_MAX_LENGTH}
+                    maxLength={NICKNAME_MAX_LENGTH * 2}
                     placeholder="留空则显示用户名"
                     {...field}
                   />

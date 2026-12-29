@@ -255,6 +255,7 @@ const SUPER_ADMIN: AuthUser = {
 const REGULAR_USER: AuthUser = {
   id: "user-2",
   username: "tenant-user",
+  nickname: null,
   role: "user",
   mustChangePassword: false,
   tenantId: "tenant-a",

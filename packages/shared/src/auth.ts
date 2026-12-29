@@ -38,8 +38,12 @@ export const usernameSchema = z
 /** 昵称最长长度（按 Unicode 码点计数：1 个中文 / emoji = 1 个字）。 */
 export const NICKNAME_MAX_LENGTH = 20;
 
-/** 昵称黑名单：Unicode 控制/格式/代理/私用/未分配字符 + 双向控制字符（零宽、RLO 等）。 */
-const NICKNAME_FORBIDDEN_PATTERN = /[\p{C}\u061C\u202A-\u202E\u2066-\u2069]/u;
+/** 昵称黑名单：Unicode 控制/格式/代理/私用/未分配字符 + 双向控制字符（零宽、RLO 等）+ 不可见填充/空白符号（Hangul filler、Braille blank）。 */
+const NICKNAME_FORBIDDEN_PATTERN =
+  /[\p{C}\u061C\u202A-\u202E\u2066-\u2069\u115F\u1160\u2800\u3164\uFFA0]/u;
+
+/** 至少含一个可见基础字符（排除纯组合符号/空白）。 */
+const NICKNAME_VISIBLE_PATTERN = /[^\p{M}\p{Z}\p{C}]/u;
 
 /** 昵称规范化：NFC + 去首尾空白（空串 = 清除昵称）。 */
 export function normalizeNickname(raw: string): string {
@@ -52,7 +56,10 @@ export function validateNickname(normalized: string): string | null {
     return null;
   }
   if (NICKNAME_FORBIDDEN_PATTERN.test(normalized)) {
-    return "昵称不能包含控制字符、零宽字符或双向控制字符";
+    return "昵称不能包含控制字符、零宽字符、双向控制字符或不可见填充字符";
+  }
+  if (!NICKNAME_VISIBLE_PATTERN.test(normalized)) {
+    return "昵称至少需要包含一个可见字符";
   }
   if ([...normalized].length > NICKNAME_MAX_LENGTH) {
     return `昵称最长 ${NICKNAME_MAX_LENGTH} 个字`;
@@ -65,7 +72,8 @@ export function validateNickname(normalized: string): string | null {
 
 /**
  * 昵称规范（ADR 0008 修订）：NFC + trim；空串合法（= 清除，入库 null）；
- * 1–20 个 Unicode 码点；禁控制/零宽/双向字符；禁与保留名 admin 忽略大小写/全半角相同；
+ * 1–20 个 Unicode 码点；禁控制/零宽/双向/不可见填充字符，且至少含一个可见字符；
+ * 禁与保留名 admin 忽略大小写/全半角相同；
  * 允许中文、英文、数字、空格、标点与单码点 emoji；不要求唯一。
  */
 export const nicknameSchema = z

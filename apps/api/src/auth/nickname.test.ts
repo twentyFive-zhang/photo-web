@@ -59,6 +59,26 @@ describe("昵称规范（ADR 0008 修订）", () => {
     }
   });
 
+  test("拒绝不可见填充/空白符号与纯组合符号；含可见基础字符的组合 emoji 仍允许", () => {
+    for (const bad of [
+      "\u3164",
+      "\u2800",
+      "\uFFA0",
+      "\u115F",
+      "\u1160",
+      "\u0301",
+      "\u034F",
+      "\uFE0F",
+      " \u0301 ",
+    ]) {
+      expect(nicknameSchema.safeParse(bad).success).toBe(false);
+      expect(validateNickname(bad.trim())).not.toBeNull();
+    }
+    for (const ok of ["❤️", "a\u0301", "e\u0301", "小明\uFE0F"]) {
+      expect(nicknameSchema.safeParse(ok).success).toBe(true);
+    }
+  });
+
   test("拒绝保留名 admin（忽略大小写/首尾空白/全半角兼容形式）", () => {
     for (const bad of ["admin", "ADMIN", " Admin ", "ａｄｍｉｎ", "ᵃᵈᵐⁱⁿ"]) {
       expect(nicknameSchema.safeParse(bad).success).toBe(false);
