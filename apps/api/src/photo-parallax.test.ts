@@ -290,7 +290,7 @@ describe("updatePhotoInputSchema parallax 校验", () => {
 });
 
 describe("parseStoredParallax / mergeStoredParallax", () => {
-  test("parseStoredParallax：非对象或校验失败 → {}", () => {
+  test("parseStoredParallax：非对象或全部键非法 → {}", () => {
     for (const value of [null, undefined, 42, "oops", true, []]) {
       expect(parseStoredParallax(value)).toEqual({});
     }
@@ -298,6 +298,27 @@ describe("parseStoredParallax / mergeStoredParallax", () => {
     expect(parseStoredParallax({ strength: 99 })).toEqual({});
     expect(parseStoredParallax({ idle: "auto" })).toEqual({});
     expect(parseStoredParallax({ strength: "0.1" })).toEqual({});
+  });
+
+  test("parseStoredParallax：逐键校验，混合合法与越界/非法键只保留合法键", () => {
+    expect(
+      parseStoredParallax({
+        strength: 0.4,
+        focusDepth: 0.83,
+        idle: "auto",
+        smoothing: 320,
+        trigger: "gyro hover",
+        extra: "ignored",
+      }),
+    ).toEqual({ focusDepth: 0.83, smoothing: 320 });
+    expect(
+      parseStoredParallax({
+        strength: 0.4,
+        disabled: false,
+        zoom: "fit",
+        multiplierX: -2.5,
+      }),
+    ).toEqual({ disabled: false });
   });
 
   test("parseStoredParallax：稀疏对象按原样返回（含 0/false），未知键剥离", () => {
@@ -361,6 +382,27 @@ describe("parseStoredParallax / mergeStoredParallax", () => {
       strength: 0.1,
     });
     expect(mergeStoredParallax(null, {})).toBeNull();
+  });
+
+  test("mergeStoredParallax：current 含非法键时仅基于合法键部分合并", () => {
+    expect(
+      mergeStoredParallax(
+        { strength: 0.4, focusDepth: 0.8, idle: "auto", extra: "x" },
+        { smoothing: 300 },
+      ),
+    ).toEqual({ focusDepth: 0.8, smoothing: 300 });
+    expect(
+      mergeStoredParallax(
+        { strength: 0.4, focusDepth: 0.8, idle: "auto" },
+        { focusDepth: null },
+      ),
+    ).toBeNull();
+    expect(
+      mergeStoredParallax(
+        { strength: 0.4, focusDepth: 0.8 },
+        { idle: "sway", focusDepth: null },
+      ),
+    ).toEqual({ idle: "sway" });
   });
 });
 
@@ -473,6 +515,17 @@ describe("toPhotoParallax", () => {
     expect(toPhotoParallax({ parallax: { idle: "auto" } })).toEqual(
       FULL_NULL_PARALLAX,
     );
+  });
+
+  test("混合合法与非法存储键：合法键保留，非法键回退 null", () => {
+    expect(
+      toPhotoParallax({ parallax: { strength: 99, focusDepth: 0.8 } }),
+    ).toEqual(fullParallax({ focusDepth: 0.8 }));
+    expect(
+      toPhotoParallax({
+        parallax: { strength: 0.2, idle: "auto", disabled: false },
+      }),
+    ).toEqual(fullParallax({ strength: 0.2, disabled: false }));
   });
 });
 

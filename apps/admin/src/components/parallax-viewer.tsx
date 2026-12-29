@@ -574,7 +574,7 @@ export function ParallaxViewer({
                 恢复默认
               </Button>
               <Button
-                disabled={rebuildPending}
+                disabled={rebuildPending || savePending}
                 onClick={onRebuildDepth}
                 size="sm"
                 type="button"

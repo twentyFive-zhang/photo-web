@@ -181,13 +181,23 @@ export function resolvePhotoParallax(
   };
 }
 
-/** 解析 DB JSONB 稀疏参数：非对象或校验失败 → {}。 */
+/** 解析 DB JSONB 稀疏参数：非对象 → {}；逐键校验，合法键保留，非法 / 未知键丢弃。 */
 export function parseStoredParallax(value: unknown): PhotoParallaxUpdate {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return {};
   }
-  const parsed = photoParallaxUpdateSchema.safeParse(value);
-  return parsed.success ? parsed.data : {};
+  const record = value as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+  for (const [key, schema] of Object.entries(photoParallaxUpdateSchema.shape)) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+    const parsed = schema.safeParse(record[key]);
+    if (parsed.success && parsed.data !== undefined) {
+      result[key] = parsed.data;
+    }
+  }
+  return result as PhotoParallaxUpdate;
 }
 
 /**
