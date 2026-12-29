@@ -40,6 +40,8 @@ export interface PhotoZoomViewerProps {
   initialIndex?: number;
   /** 父组件条件挂载；Dialog 请求关闭（Esc/关闭按钮）时调用。 */
   onClose: () => void;
+  /** 偏好是否已从 localStorage 读出；未 ready 前按静态图渲染并隐藏效果开关。 */
+  ready: boolean;
   effectEnabled: boolean;
   onEffectEnabledChange: (enabled: boolean) => void;
 }
@@ -93,6 +95,7 @@ export function PhotoZoomViewer({
   photos,
   initialIndex = 0,
   onClose,
+  ready,
   effectEnabled,
   onEffectEnabledChange,
 }: PhotoZoomViewerProps) {
@@ -119,10 +122,10 @@ export function PhotoZoomViewer({
   );
 
   useEffect(() => {
-    if (effectEnabled && hasCapable) {
+    if (ready && effectEnabled && hasCapable) {
       void ensureParallaxDefined();
     }
-  }, [effectEnabled, hasCapable]);
+  }, [ready, effectEnabled, hasCapable]);
 
   useEffect(() => {
     if (!api) return;
@@ -139,6 +142,15 @@ export function PhotoZoomViewer({
   useEffect(() => {
     if (!multiple) return;
     function handleKeydown(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         api?.scrollPrev();
@@ -176,7 +188,7 @@ export function PhotoZoomViewer({
       >
         <DialogTitle className="sr-only">{current.alt}</DialogTitle>
         <DialogDescription className="sr-only">
-          全屏照片查看器，左右方向键切换照片
+          {multiple ? "全屏照片查看器，左右方向键切换照片" : "全屏照片查看器"}
         </DialogDescription>
 
         {multiple ? (
@@ -192,7 +204,7 @@ export function PhotoZoomViewer({
                   className="h-full p-[clamp(16px,5vmin,56px)]"
                   key={photo.publicId}
                 >
-                  {index === activeIndex && effectEnabled ? (
+                  {index === activeIndex && ready && effectEnabled ? (
                     <ActivePhoto photo={photo} />
                   ) : (
                     <StaticPhoto photo={photo} />
@@ -203,7 +215,7 @@ export function PhotoZoomViewer({
           </Carousel>
         ) : (
           <div className="absolute inset-[clamp(16px,5vmin,56px)]">
-            {effectEnabled ? (
+            {ready && effectEnabled ? (
               <ActivePhoto photo={current} />
             ) : (
               <StaticPhoto photo={current} />
@@ -214,7 +226,7 @@ export function PhotoZoomViewer({
         <DialogClose asChild>
           <Button
             aria-label="关闭"
-            className="fixed top-4 right-4 z-[62] size-9 rounded-full border border-white/20 bg-black/50 text-white shadow-none hover:bg-white/15 hover:text-white"
+            className="fixed top-4 right-4 z-[62] size-9 rounded-full border border-white/20 bg-black/50 text-white shadow-none hover:bg-white/15 dark:hover:bg-white/15 hover:text-white"
             size="icon"
             type="button"
             variant="ghost"
@@ -223,9 +235,9 @@ export function PhotoZoomViewer({
           </Button>
         </DialogClose>
 
-        {hasCapable && (
+        {ready && hasCapable && (
           <Button
-            className="fixed top-4 right-[60px] z-[62] h-9 rounded-full border border-white/20 bg-black/50 px-3 text-xs text-white shadow-none hover:bg-white/15 hover:text-white"
+            className="fixed top-4 right-[60px] z-[62] h-9 rounded-full border border-white/20 bg-black/50 px-3 text-xs text-white shadow-none hover:bg-white/15 dark:hover:bg-white/15 hover:text-white"
             onClick={() => onEffectEnabledChange(!effectEnabled)}
             size="sm"
             type="button"
@@ -239,7 +251,7 @@ export function PhotoZoomViewer({
           <>
             <Button
               aria-label="上一张"
-              className="fixed top-1/2 left-4 z-[62] size-9 -translate-y-1/2 rounded-full border border-white/20 bg-black/50 text-white shadow-none hover:bg-white/15 hover:text-white"
+              className="fixed top-1/2 left-4 z-[62] size-9 -translate-y-1/2 rounded-full border border-white/20 bg-black/50 text-white shadow-none hover:bg-white/15 dark:hover:bg-white/15 hover:text-white"
               onClick={() => api?.scrollPrev()}
               size="icon"
               type="button"
@@ -249,7 +261,7 @@ export function PhotoZoomViewer({
             </Button>
             <Button
               aria-label="下一张"
-              className="fixed top-1/2 right-4 z-[62] size-9 -translate-y-1/2 rounded-full border border-white/20 bg-black/50 text-white shadow-none hover:bg-white/15 hover:text-white"
+              className="fixed top-1/2 right-4 z-[62] size-9 -translate-y-1/2 rounded-full border border-white/20 bg-black/50 text-white shadow-none hover:bg-white/15 dark:hover:bg-white/15 hover:text-white"
               onClick={() => api?.scrollNext()}
               size="icon"
               type="button"

@@ -32,7 +32,8 @@ export function PhotoGallery({
   photos: PublicPhoto[];
 }) {
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
-  const [effectEnabled, setEffectEnabled] = useParallaxEffectPreference();
+  const { effectEnabled, ready, setEffectEnabled } =
+    useParallaxEffectPreference();
 
   const items = useMemo<GalleryItem[]>(
     () =>
@@ -71,17 +72,17 @@ export function PhotoGallery({
   );
 
   useEffect(() => {
-    if (effectEnabled && hasCapable) {
+    if (ready && effectEnabled && hasCapable) {
       void ensureParallaxDefined();
     }
-  }, [effectEnabled, hasCapable]);
+  }, [ready, effectEnabled, hasCapable]);
 
   return (
     <>
-      {hasCapable && (
+      {ready && hasCapable && (
         <div className="mb-3 flex justify-end">
           <Button
-            className="h-8 rounded-full border border-neutral-800 px-3 text-xs text-neutral-300 hover:border-neutral-500 hover:bg-neutral-800 hover:text-neutral-100"
+            className="h-8 rounded-full border border-neutral-800 px-3 text-xs text-neutral-300 hover:border-neutral-500 hover:bg-neutral-800 dark:hover:bg-neutral-800 hover:text-neutral-100"
             onClick={() => setEffectEnabled(!effectEnabled)}
             size="sm"
             type="button"
@@ -117,7 +118,7 @@ export function PhotoGallery({
                 setZoomIndex(index);
               }}
             >
-              {effectEnabled && item.capable && item.photo.depthUrl ? (
+              {ready && effectEnabled && item.capable && item.photo.depthUrl ? (
                 <img-auto-parallax
                   {...parallaxAttrs(item.photo.parallax)}
                   alt={item.alt}
@@ -162,6 +163,7 @@ export function PhotoGallery({
           onClose={() => setZoomIndex(null)}
           onEffectEnabledChange={setEffectEnabled}
           photos={zoomPhotos}
+          ready={ready}
         />
       )}
     </>

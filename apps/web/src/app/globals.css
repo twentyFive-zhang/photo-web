@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   color-scheme: dark;
   --background: #0a0a0a;
@@ -54,8 +56,11 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* 文档流中按 width/height 属性保持原始比例（覆盖组件 :host 的 --_iap-width/height） */
-img-auto-parallax {
-  width: 100%;
-  height: auto;
+/* 文档流中按 width/height 属性保持原始比例（覆盖组件 :host 的 --_iap-width/height）；
+   放进 base 层，使 utilities（如查看器里的 h-full w-full）可以覆盖 */
+@layer base {
+  img-auto-parallax {
+    width: 100%;
+    height: auto;
+  }
 }

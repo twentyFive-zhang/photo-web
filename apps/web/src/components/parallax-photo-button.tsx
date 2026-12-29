@@ -28,7 +28,8 @@ export function ParallaxPhotoButton({
   caption?: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [effectEnabled, setEffectEnabled] = useParallaxEffectPreference();
+  const { effectEnabled, ready, setEffectEnabled } =
+    useParallaxEffectPreference();
 
   const photo: ZoomPhoto = {
     publicId: "detail",
@@ -62,6 +63,7 @@ export function ParallaxPhotoButton({
           onClose={() => setOpen(false)}
           onEffectEnabledChange={setEffectEnabled}
           photos={[photo]}
+          ready={ready}
         />
       )}
     </>
