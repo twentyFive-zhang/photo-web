@@ -26,7 +26,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="zh-CN">
+    <html className="dark" lang="zh-CN">
       <body className="bg-neutral-950 text-neutral-100 antialiased">
         {/* 站点设置依赖运行时 API，Suspense 内流式渲染 */}
         <Suspense fallback={<div className="h-[57px]" />}>

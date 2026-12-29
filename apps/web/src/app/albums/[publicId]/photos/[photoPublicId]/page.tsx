@@ -87,9 +87,12 @@ async function PhotoContent({ params }: PageProps) {
           {display && photo.depthUrl && photo.parallax.disabled !== true && (
             <ParallaxPhotoButton
               alt={photo.title ?? "照片"}
+              caption={photo.caption}
               depthSrc={photo.depthUrl}
+              exif={exifLine(photo)}
               params={photo.parallax}
               src={display}
+              title={photo.title}
             />
           )}
           <span className="text-sm text-neutral-500">{counter}</span>

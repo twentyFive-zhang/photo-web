@@ -13,7 +13,7 @@ import {
   verifyInviteInputSchema,
 } from "@photo/shared";
 import { useMutation } from "@tanstack/react-query";
-import { Navigate, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { LogIn, Ticket, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -37,6 +37,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { Redirect } from "@/lib/redirect";
 import { cleanupDifyChatWidget } from "@/lib/use-dify-chat-widget";
 
 function landingPath(user: AuthUser): "/change-password" | "/albums" {
@@ -64,7 +65,7 @@ export function LoginPage() {
     );
   }
   if (user) {
-    return <Navigate replace to={landingPath(user)} />;
+    return <Redirect to={landingPath(user)} />;
   }
 
   return (

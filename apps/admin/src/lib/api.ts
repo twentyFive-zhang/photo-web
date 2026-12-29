@@ -11,8 +11,16 @@ export class ApiError extends Error {
 const LOGIN_PATH = "/admin/login";
 
 /**
+ * 401 时不整页跳登录页的接口：
+ * - `/admin/auth/login`：登录失败由表单自行展示错误；
+ * - `/admin/auth/me`：初始登录态探测，未登录交给路由守卫做客户端重定向
+ *   （整页 assign 与路由 history 竞争，JIANGLIUER-539）。
+ */
+const SILENT_401_PATHS = new Set(["/admin/auth/login", "/admin/auth/me"]);
+
+/**
  * 统一 API 客户端：走 vite proxy（/api → API），同源 cookie 携带 session
- * （ADR 0008 内置登录）。除登录接口外收到 401 时跳回登录页。
+ * （ADR 0008 内置登录）。除登录与登录态探测接口外收到 401 时跳回登录页。
  */
 export async function apiFetch<T>(
   path: string,
@@ -36,10 +44,10 @@ export async function apiFetch<T>(
     : null;
 
   if (!res.ok) {
-    // 登录失败（401）由登录页自行展示错误；其他接口 401 = 会话失效 → 回登录页
+    // 登录失败/未登录探测的 401 由页面自行处理；其他接口 401 = 会话失效 → 回登录页
     if (
       res.status === 401 &&
-      path !== "/admin/auth/login" &&
+      !SILENT_401_PATHS.has(path) &&
       !window.location.pathname.replace(/\/+$/, "").endsWith("/login")
     ) {
       window.location.assign(LOGIN_PATH);

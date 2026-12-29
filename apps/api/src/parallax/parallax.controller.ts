@@ -1,10 +1,23 @@
-import { Controller, HttpCode, HttpStatus, Param, Post } from "@nestjs/common";
-import type { PhotoDepth } from "@photo/shared";
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+} from "@nestjs/common";
+import type {
+  BatchRebuildDepthInput,
+  BatchRebuildDepthResult,
+  PhotoDepth,
+} from "@photo/shared";
+import { batchRebuildDepthInputSchema } from "@photo/shared";
 import {
   CurrentUser,
   type RequestUser,
   SuperAdmin,
 } from "../auth/current-user.js";
+import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ParallaxService } from "./parallax.service.js";
 
@@ -12,6 +25,21 @@ import { ParallaxService } from "./parallax.service.js";
 @Controller("admin/photos")
 export class ParallaxController {
   constructor(private readonly parallaxService: ParallaxService) {}
+
+  /**
+   * 批量回填/重试/重算深度图（仅超管）。路由声明在 `:id/rebuild-depth` 之前；
+   * 按计数允许部分失败（HTTP 200）。
+   */
+  @SuperAdmin()
+  @Post("rebuild-depth/batch")
+  @HttpCode(HttpStatus.OK)
+  rebuildDepthBatch(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(batchRebuildDepthInputSchema))
+    body: BatchRebuildDepthInput,
+  ): Promise<BatchRebuildDepthResult> {
+    return this.parallaxService.rebuildDepthBatch(user, body);
+  }
 
   /** 强制重算单张照片深度图并入队，返回 depth 状态（管理工具，仅超管）。 */
   @SuperAdmin()
