@@ -6,6 +6,7 @@
 
 - **复用已有 Dify chatflow app**「你在找我吗」（`advanced-chat`；WebApp token `fzjw6WEGnZ4HVFSp`，链接 `https://dify.jiangliuer.online/chat/fzjw6WEGnZ4HVFSp`），采用 Dify「嵌入网站」第二种方式 **scripts 脚本嵌入**（`embed.min.js` + `window.difyChatbotConfig`）在后台全局加载右下角悬浮聊天气泡。
 - **全局加载范围**：admin SPA 内所有已登录租户（含超管）在任意后台页面可见；未登录/登出不加载；不新增导航页/路由（此前的「AI 助手页」由全局悬浮气泡取代）。
+- **聊天窗口宽度**：由 admin 静态 CSS（`apps/admin/src/index.css`）用 `!important` 覆盖 Dify 内联宽度实现视口自适应——桌面 `clamp(24rem, 34vw, 36rem)`，展开态 `clamp(24rem, 48vw, 40rem)`，`≤640px` 为 `min(calc(100vw - 2rem), calc(100% - 2rem))`；不依赖 embed 配置或 resize 脚本。
 - **HTTPS 与 URL**：base URL 必须 `https://dify.jiangliuer.online`（后台为 HTTPS，http 会被浏览器混合内容拦截）；`routeSegment: 'chat'`；token 即 WebApp token。
 - **用户名与昵称注入**：登录后从 `GET /admin/auth/me` 取值（ADR 0008 修订：`nickname` 为租户展示昵称，可能为 `null`），在注入脚本前写：
   - `window.difyChatbotConfig = { token, baseUrl, routeSegment: 'chat', inputs: { username, nickname: nickname || username }, systemVariables: { user_id: username } }`
@@ -28,6 +29,7 @@
 - chatflow 开始节点隐藏变量（`username` + `nickname`）已手工添加并重新发布；换 app/重建 chatflow 时需保留，否则嵌入传 inputs 不生效。
 - Dify 挂在 Mac（休眠/Docker 停 → 502）时助手不可用，静默降级。
 - 构建期 env：换 app/token 需重新构建 admin。
+- 宽度 CSS 覆盖依赖现网 `embed.min.js` 的 DOM id 与展开态内联样式字面量 `width: 48%`（`[style*="width: 48%"]`）；Dify 升级若改 id/展开比例/改用 class，展开态规则会静默失配退回常态宽度（不报错不溢出），升级后需复验。
 
 2026-12-29 经 grilling 决策会确定全部分支（WebApp 嵌入轮 Q9–Q14 拍板）；实现随本 ADR 同步落地。
 
