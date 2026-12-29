@@ -18,17 +18,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "./api";
 import { useAuth } from "./auth";
+import {
+  cleanupDifyChatWidget,
+  useDifyChatWidget,
+} from "./use-dify-chat-widget";
 
 /**
  * 后台页骨架：顶部导航（按角色显示，ADR 0008）。
  * 超管：专辑 / 照片库 / 精选 / 网盘 / 用户管理 / 站点设置 / 邀请码 / 修改密码；
  * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前用户名 + 退出。
+ * 已登录态全局挂载 Dify 悬浮聊天助手（ADR 0009），登出时清理。
  */
 export function AdminShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const isSuperAdmin = user?.role === "super_admin";
+  useDifyChatWidget(user?.username ?? null);
 
   async function handleLogout() {
     try {
@@ -36,6 +42,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
     } catch {
       // 会话已失效也照常回登录页
     }
+    cleanupDifyChatWidget();
     queryClient.clear();
     toast.success("已退出登录");
     void navigate({ to: "/login" });

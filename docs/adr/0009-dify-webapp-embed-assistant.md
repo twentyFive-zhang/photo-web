@@ -29,3 +29,9 @@
 - 构建期 env：换 app/token 需重新构建 admin。
 
 2026-12-29 经 grilling 决策会确定全部分支（WebApp 嵌入轮 Q9–Q14 拍板）；实现随本 ADR 同步落地。
+
+## 实现注记（JIANGLIUER-538）
+
+- 前端实现：`apps/admin/src/lib/dify-chat.ts`（env 解析、config 组装、注入/清理控制器与浏览器 DOM 适配）、`apps/admin/src/lib/use-dify-chat-widget.ts`（`useDifyChatWidget(username)` 在 `AdminShell` 挂载，登出时 `cleanupDifyChatWidget()` 清理），单测 `apps/admin/src/lib/dify-chat.test.ts`。清理范围：气泡按钮/窗口 DOM、embed 注入的 `<style>`、`<script>` 标签与 `window.difyChatbotConfig`。
+- `window.difyChatbotConfig` 在决策字段之外补 `dynamicScript: true`：实测现网 `embed.min.js` 以 `p?.dynamicScript ? e() : document.body.onload = e` 选择初始化时机，后台 SPA 运行时动态插入脚本时 body load 早已触发，不置该标志气泡不会初始化（未改 ADR 决策字段语义，仅动态插入必需开关）。
+- chatflow 侧手工前置（代码无法代劳）：Dify 编辑器给「开始」节点新增隐藏输入变量 `username`（text-input、Hidden），prompt 引用 `{{#start.username#}}`，改完重新发布；当前已发布版本开始节点 `variables: []`，嵌入传 `inputs.username` 不生效，需重新发布后才生效。
