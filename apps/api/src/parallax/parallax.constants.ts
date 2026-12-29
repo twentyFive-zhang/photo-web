@@ -17,8 +17,8 @@ export const DEPTH_LEVELS = 128;
 /** 队列操作有界超时：Redis 离线时 ioredis 命令会无限挂起，入队/清理不能拖死 HTTP。 */
 export const QUEUE_OP_TIMEOUT_MS = 3_000;
 
-/** 单次批量重算深度图最多入队的照片数（超出部分计入 remaining）。 */
-export const MAX_DEPTH_BATCH = 500;
+/** 单次批量重算深度图最多入队的照片数（定义在 shared，与 input schema 校验共用）。 */
+export { MAX_DEPTH_BATCH } from "@photo/shared";
 
 /** 队列孤儿自愈扫描间隔：周期性补回「DB QUEUED 但队列无 job」的深度任务。 */
 export const ORPHAN_SWEEP_INTERVAL_MS = 60_000;

@@ -160,6 +160,7 @@ export {
   DEFAULT_PARALLAX_PARAMS,
   depthStatusSchema,
   imageFormatSchema,
+  MAX_DEPTH_BATCH,
   mergeStoredParallax,
   parallaxTriggerSchema,
   parseStoredParallax,

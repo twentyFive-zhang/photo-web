@@ -1,8 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import type { AuthUser } from "@photo/shared";
 import { type DepthStatus, Prisma } from "@prisma/client";
-import { MAX_DEPTH_BATCH } from "./parallax.constants.js";
+import {
+  MAX_DEPTH_BATCH,
+  ORPHAN_SWEEP_INTERVAL_MS,
+} from "./parallax.constants.js";
 import { ParallaxService } from "./parallax.service.js";
 
 /**
@@ -334,11 +337,55 @@ describe("ParallaxService 入队与恢复", () => {
     const { service, adds } = makeService({
       findMany: [{ photoId: "photo-1", revision: 3 }],
     });
+    try {
+      await service.onApplicationBootstrap();
 
-    await service.onApplicationBootstrap();
+      expect(adds).toHaveLength(1);
+      expect(adds[0].opts.jobId).toBe("depth-photo-1-r3");
+    } finally {
+      service.onModuleDestroy();
+    }
+  });
 
-    expect(adds).toHaveLength(1);
-    expect(adds[0].opts.jobId).toBe("depth-photo-1-r3");
+  test("孤儿扫描定时器生命周期：重复 bootstrap 幂等，destroy 清理", async () => {
+    const { service } = makeService();
+    let unrefCalled = 0;
+    const fakeTimer = {
+      unref: () => {
+        unrefCalled += 1;
+      },
+    } as unknown as ReturnType<typeof setInterval>;
+    const fakeSetInterval = (() => fakeTimer) as unknown as typeof setInterval;
+    const setIntervalSpy = spyOn(globalThis, "setInterval").mockImplementation(
+      fakeSetInterval,
+    );
+    const fakeClearInterval = (() =>
+      undefined) as unknown as typeof clearInterval;
+    const clearIntervalSpy = spyOn(
+      globalThis,
+      "clearInterval",
+    ).mockImplementation(fakeClearInterval);
+    try {
+      await service.onApplicationBootstrap();
+      await service.onApplicationBootstrap();
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(setIntervalSpy.mock.calls[0]?.[1]).toBe(ORPHAN_SWEEP_INTERVAL_MS);
+      expect(unrefCalled).toBe(1);
+
+      service.onModuleDestroy();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(clearIntervalSpy.mock.calls[0]?.[0]).toBe(fakeTimer);
+
+      // 已清理后再 destroy 不重复清理；再次 bootstrap 可重新创建
+      service.onModuleDestroy();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+      await service.onApplicationBootstrap();
+      expect(setIntervalSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      service.onModuleDestroy();
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
   });
 
   test("首次 enqueue：upsert QUEUED/revision=0/清元数据，add 带代际 jobId", async () => {
@@ -899,6 +946,44 @@ describe("ParallaxService.rebuildDepthBatch", () => {
     expect(adds).toEqual([]);
     expect(warnings).toHaveLength(1);
   });
+
+  test("Redis 连接级错误（立即拒绝）：同样中止本轮并填 remaining", async () => {
+    const connectionErrors: Error[] = [
+      Object.assign(new Error("Connection is closed."), {
+        code: "ECONNREFUSED",
+      }),
+      Object.assign(new Error("Reached the max retries per request limit"), {
+        name: "MaxRetriesPerRequestError",
+      }),
+      new Error("connect ECONNREFUSED 127.0.0.1:6379"),
+    ];
+    for (const connectionError of connectionErrors) {
+      const { service, upserts, adds } = makeService({
+        photoRows: [
+          { id: "p1", depth: null },
+          { id: "p2", depth: null },
+          { id: "p3", depth: null },
+        ],
+        addError: () => connectionError,
+      });
+      const warnings = captureWarnings(service);
+
+      const result = await service.rebuildDepthBatch(SUPER_ADMIN, {
+        photoIds: ["p1", "p2", "p3"],
+        mode: "pending",
+      });
+
+      expect(result).toEqual({
+        queued: 0,
+        failed: 1,
+        skipped: 0,
+        remaining: 2,
+      });
+      expect(upserts.map((u) => u.where.photoId)).toEqual(["p1"]);
+      expect(adds).toEqual([]);
+      expect(warnings).toHaveLength(1);
+    }
+  });
 });
 
 describe("ParallaxService.recoverOrphans", () => {
@@ -1030,21 +1115,29 @@ describe("ParallaxService.recoverOrphans", () => {
     }
   });
 
-  test("add 抛 ServiceUnavailableException：warn 一次并中止本轮", async () => {
-    const { service, updateManys, adds } = makeService({
-      findMany: [
-        { photoId: "photo-1", revision: 0 },
-        { photoId: "photo-2", revision: 0 },
-      ],
-      addError: new ServiceUnavailableException("深度任务队列操作超时"),
-    });
-    const warnings = captureWarnings(service);
+  test("add 抛队列级错误（超时或 Redis 连接级）：warn 一次并中止本轮", async () => {
+    const queueErrors: Error[] = [
+      new ServiceUnavailableException("深度任务队列操作超时"),
+      Object.assign(new Error("Connection is closed."), {
+        code: "ECONNREFUSED",
+      }),
+    ];
+    for (const queueError of queueErrors) {
+      const { service, updateManys, adds } = makeService({
+        findMany: [
+          { photoId: "photo-1", revision: 0 },
+          { photoId: "photo-2", revision: 0 },
+        ],
+        addError: queueError,
+      });
+      const warnings = captureWarnings(service);
 
-    const recovered = await service.recoverOrphans();
+      const recovered = await service.recoverOrphans();
 
-    expect(recovered).toBe(0);
-    expect(updateManys).toHaveLength(1);
-    expect(adds).toEqual([]);
-    expect(warnings).toHaveLength(1);
+      expect(recovered).toBe(0);
+      expect(updateManys).toHaveLength(1);
+      expect(adds).toEqual([]);
+      expect(warnings).toHaveLength(1);
+    }
   });
 });

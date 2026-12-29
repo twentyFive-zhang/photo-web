@@ -285,6 +285,9 @@ export type BatchDeletePhotosInput = z.infer<
 export const batchRebuildDepthModeSchema = z.enum(["pending", "failed", "all"]);
 export type BatchRebuildDepthMode = z.infer<typeof batchRebuildDepthModeSchema>;
 
+/** 单次批量重算深度图最多入队的照片数（API 与 schema 共用，避免多处字面量漂移）。 */
+export const MAX_DEPTH_BATCH = 500;
+
 /** 批量回填/重试/重算深度图（管理端 rebuild-depth/batch；albumId 与 photoIds 互斥，都不给 = 全库）。 */
 export const batchRebuildDepthInputSchema = z
   .object({
@@ -292,7 +295,7 @@ export const batchRebuildDepthInputSchema = z
     photoIds: z
       .array(z.string().min(1, "照片 ID 不能为空"))
       .min(1, "至少选择一张照片")
-      .max(500, "单次最多 500 张照片")
+      .max(MAX_DEPTH_BATCH, `单次最多 ${MAX_DEPTH_BATCH} 张照片`)
       .optional(),
     mode: batchRebuildDepthModeSchema.default("pending"),
   })

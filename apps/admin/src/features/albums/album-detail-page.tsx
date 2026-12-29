@@ -70,6 +70,36 @@ function thumbUrl(photo: AlbumPhotoRow): string | null {
   return thumb ? mediaUrl(thumb.key) : null;
 }
 
+/** 批量深度入队结果 → 统一 toast 文案/级别（覆盖部分失败与未入队剩余）。 */
+function buildBatchDepthToast(result: BatchRebuildDepthResult): {
+  level: "success" | "error" | "info";
+  message: string;
+} {
+  const remainingText =
+    result.remaining > 0 ? `还有 ${result.remaining} 张未入队，可再次点击` : "";
+  if (result.queued > 0) {
+    const parts = [`已入队 ${result.queued} 张深度图`];
+    if (result.failed > 0) {
+      parts.push(`${result.failed} 张入队失败`);
+    }
+    if (remainingText) {
+      parts.push(remainingText);
+    }
+    return { level: "success", message: parts.join("，") };
+  }
+  if (result.failed > 0) {
+    const parts = [`${result.failed} 张入队失败`];
+    if (remainingText) {
+      parts.push(remainingText);
+    }
+    return { level: "error", message: parts.join("，") };
+  }
+  if (remainingText) {
+    return { level: "info", message: remainingText };
+  }
+  return { level: "info", message: "没有需要处理的照片" };
+}
+
 export function AlbumDetailPage() {
   const { albumId } = useParams({ from: "/authed/albums/$albumId" });
 
@@ -340,17 +370,18 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         method: "POST",
         body: JSON.stringify(input),
       }),
-    onSuccess: ({ queued, failed, remaining }) => {
-      if (queued > 0) {
-        toast.success(
-          `已入队 ${queued} 张深度图${
-            failed > 0 ? `，${failed} 张入队失败` : ""
-          }${remaining > 0 ? `，还有 ${remaining} 张未入队，可再次点击` : ""}`,
-        );
-      } else if (failed > 0) {
-        toast.error(`${failed} 张入队失败`);
+    onSuccess: (result, input) => {
+      const { level, message } = buildBatchDepthToast(result);
+      if (level === "success") {
+        toast.success(message);
+      } else if (level === "error") {
+        toast.error(message);
       } else {
-        toast("没有需要处理的照片");
+        toast(message);
+      }
+      // 选中照片批量重算已全部入队（无剩余）时清空选择；有剩余保留便于再点
+      if (input.photoIds !== undefined && result.remaining === 0) {
+        setSelected(new Set());
       }
       invalidate();
     },
@@ -610,7 +641,14 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               </div>
             )}
           </div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-neutral-800">
+          <div
+            aria-label="深度图就绪进度"
+            aria-valuemax={100}
+            aria-valuemin={0}
+            aria-valuenow={depthPercent}
+            className="h-1.5 overflow-hidden rounded-full bg-neutral-800"
+            role="progressbar"
+          >
             <div
               className="h-full rounded-full bg-neutral-300 transition-all"
               style={{ width: `${depthPercent}%` }}
@@ -749,11 +787,30 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       )}
 
       {photosQuery.isPending && <p className="text-neutral-400">加载中…</p>}
-      {photos.length === 0 && !photosQuery.isPending && (
-        <p className="text-neutral-500">
-          还没有成员照片，点「添加照片」从照片库、本机或网盘添加。
-        </p>
+      {photosQuery.isError && !photosQuery.data && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-red-400">
+          <span>照片加载失败：{photosQuery.error?.message ?? "未知错误"}</span>
+          <Button
+            disabled={photosQuery.isFetching}
+            onClick={() => {
+              void photosQuery.refetch();
+            }}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <RotateCcw size={12} />
+            重试
+          </Button>
+        </div>
       )}
+      {photos.length === 0 &&
+        !photosQuery.isPending &&
+        !photosQuery.isError && (
+          <p className="text-neutral-500">
+            还没有成员照片，点「添加照片」从照片库、本机或网盘添加。
+          </p>
+        )}
 
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
         {photos.map((photo, index) => {
@@ -943,6 +1000,7 @@ function DepthBadge({ depth }: { depth: PhotoDepth | null }) {
     case "PROCESSING":
       return (
         <Badge
+          aria-label={depth.error ? `深度图计算中：${depth.error}` : undefined}
           className="bg-blue-900/60 text-blue-300"
           title={depth.error ?? "深度图计算中"}
         >
@@ -952,6 +1010,7 @@ function DepthBadge({ depth }: { depth: PhotoDepth | null }) {
     case "FAILED":
       return (
         <Badge
+          aria-label={depth.error ? `深度图失败：${depth.error}` : undefined}
           className="bg-red-900/60 text-red-300"
           title={depth.error ?? "深度图生成失败"}
         >

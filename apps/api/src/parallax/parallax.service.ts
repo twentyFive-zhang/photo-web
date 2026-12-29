@@ -73,6 +73,47 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Redis/ioredis 连接级错误码（立即拒绝而非挂起，如 ECONNREFUSED）。 */
+const QUEUE_UNAVAILABLE_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "EAI_AGAIN",
+]);
+
+/** ioredis 连接级错误文案（"Connection is closed." / MaxRetriesPerRequest / offline queue）。 */
+const QUEUE_UNAVAILABLE_MESSAGE =
+  /connection is closed|stream isn't writeable|max retries per request|econnrefused|econnreset|etimedout|epipe|enotfound|ehostunreach|eai_again/i;
+
+/**
+ * 队列级不可用判定：显式超时（ServiceUnavailableException）或 Redis 连接级错误
+ * （ioredis 立即拒绝的 Connection is closed / MaxRetriesPerRequestError / ECONNREFUSED 等）。
+ * 批量入队与孤儿扫描命中后应中止本轮并只 warn 一次，避免 Redis 离线时逐张跑满上限。
+ */
+function isQueueUnavailableError(error: unknown): boolean {
+  if (error instanceof ServiceUnavailableException) {
+    return true;
+  }
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const { code, name, message } = error as {
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  if (typeof code === "string" && QUEUE_UNAVAILABLE_CODES.has(code)) {
+    return true;
+  }
+  if (name === "MaxRetriesPerRequestError") {
+    return true;
+  }
+  return typeof message === "string" && QUEUE_UNAVAILABLE_MESSAGE.test(message);
+}
+
 /** 批量 mode 过滤（在途 QUEUED/PROCESSING 预先排除，不计入 mode 判定）。 */
 function matchesDepthBatchMode(
   mode: BatchRebuildDepthMode,
@@ -94,6 +135,7 @@ export class ParallaxService
 {
   private readonly logger = new Logger(ParallaxService.name);
   private orphanSweepTimer: ReturnType<typeof setInterval> | undefined;
+  private orphanSweepRunning = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -124,6 +166,9 @@ export class ParallaxService
       return;
     }
     const timer = setInterval(() => {
+      if (this.orphanSweepRunning) {
+        return;
+      }
       this.recoverOrphans()
         .then((recovered) => {
           if (recovered > 0) {
@@ -192,9 +237,23 @@ export class ParallaxService
    * 条件抢占重置 QUEUED/error=null 后清残留并 add 同代 jobId（同 revision，不 bump）。
    * - job 已存在（含 failed/completed 瞬态）→ 不动，交给 BullMQ；
    * - getJob 失败（队列级错误，多半影响所有行）→ 只 warn 一次并中止本轮；
-   * - 单条 add 失败 → warn 后继续（DB 已重置 QUEUED，留待下轮扫描重试）。
+   * - 单条 add 失败（非队列级）→ warn 后继续（DB 已重置 QUEUED，留待下轮扫描重试）；
+   * - 上一轮尚未结束时的重入调用直接返回 0，避免慢扫描重叠双 claim/双计数。
    */
   async recoverOrphans(): Promise<number> {
+    if (this.orphanSweepRunning) {
+      return 0;
+    }
+    this.orphanSweepRunning = true;
+    try {
+      return await this.sweepOrphans();
+    } finally {
+      this.orphanSweepRunning = false;
+    }
+  }
+
+  /** recoverOrphans 的实际扫描体（由 orphanSweepRunning 防重入保护）。 */
+  private async sweepOrphans(): Promise<number> {
     const pending = await this.prisma.photoDepth.findMany({
       where: { status: { in: STALE_STATUSES } },
       select: { photoId: true, revision: true },
@@ -248,7 +307,7 @@ export class ParallaxService
         this.logger.warn(
           `深度任务孤儿重新入队失败（${photoId} r${revision}）：${errorMessage(error)}`,
         );
-        if (error instanceof ServiceUnavailableException) {
+        if (isQueueUnavailableError(error)) {
           return recovered;
         }
       }
@@ -321,7 +380,7 @@ export class ParallaxService
    * 过滤：任何模式下 QUEUED/PROCESSING 一律跳过（skipped）；mode 再筛（pending=缺失或 FAILED，
    * failed=仅 FAILED，all=全部）；不存在/不可见 id 计入 skipped；单次最多入队 MAX_DEPTH_BATCH，
    * 超出计入 remaining。逐张顺序 enqueue：单张失败 failed++ 继续；遇到队列级不可用
-   * （ServiceUnavailableException）立即中止，未尝试候选全部计入 remaining。
+   * （超时或 Redis 连接级错误）立即中止，未尝试候选全部计入 remaining。
    */
   async rebuildDepthBatch(
     user: AuthUser,
@@ -416,8 +475,8 @@ export class ParallaxService
         this.logger.warn(
           `批量重算深度图入队失败（${photoId}）：${errorMessage(error)}`,
         );
-        if (error instanceof ServiceUnavailableException) {
-          // 队列级不可用（Redis 离线/超时）：中止本轮，未尝试候选留待再次点击
+        if (isQueueUnavailableError(error)) {
+          // 队列级不可用（超时或 Redis 连接级错误）：中止本轮，未尝试候选留待再次点击
           remaining += batch.length - index - 1;
           break;
         }
