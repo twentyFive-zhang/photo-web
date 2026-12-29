@@ -12,7 +12,7 @@ import type {
   SetPhotoTagsInput,
   UpdatePhotoInput,
 } from "@photo/shared";
-import { normalizeTagNames } from "@photo/shared";
+import { mergeStoredParallax, normalizeTagNames } from "@photo/shared";
 import { Prisma } from "@prisma/client";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduDownloadService } from "../baidu/baidu-download.service.js";
@@ -74,24 +74,33 @@ function toPhoto(photo: PhotoWithRelations): Photo {
   };
 }
 
-/** updatePhotoInput.parallax 语义 → Photo 视差列写入数据。 */
-function toParallaxColumns(parallax: UpdatePhotoInput["parallax"]): {
-  parallaxStrength?: number | null;
-  parallaxFocusDepth?: number | null;
-} {
+/** updatePhotoInput.parallax 语义 → Photo.parallax JSONB 写入数据。 */
+async function toParallaxData(
+  prisma: PrismaService,
+  photoId: string,
+  parallax: UpdatePhotoInput["parallax"],
+): Promise<{
+  parallax?: Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue;
+}> {
   if (parallax === undefined) {
     return {};
   }
   if (parallax === null) {
-    return { parallaxStrength: null, parallaxFocusDepth: null };
+    return { parallax: Prisma.DbNull };
   }
+  const current = await prisma.photo.findUnique({
+    where: { id: photoId },
+    select: { parallax: true },
+  });
+  if (!current) {
+    throw new NotFoundException("照片不存在");
+  }
+  const merged = mergeStoredParallax(current.parallax, parallax);
   return {
-    ...(parallax.strength !== undefined
-      ? { parallaxStrength: parallax.strength }
-      : {}),
-    ...(parallax.focusDepth !== undefined
-      ? { parallaxFocusDepth: parallax.focusDepth }
-      : {}),
+    parallax:
+      merged === null
+        ? Prisma.DbNull
+        : (merged as unknown as Prisma.InputJsonObject),
   };
 }
 
@@ -309,13 +318,14 @@ export class PhotoService {
   }
 
   async update(id: string, input: UpdatePhotoInput): Promise<Photo> {
+    const parallaxData = await toParallaxData(this.prisma, id, input.parallax);
     const photo = await this.prisma.photo
       .update({
         where: { id },
         data: {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.caption !== undefined ? { caption: input.caption } : {}),
-          ...toParallaxColumns(input.parallax),
+          ...parallaxData,
         },
         include: photoInclude,
       })

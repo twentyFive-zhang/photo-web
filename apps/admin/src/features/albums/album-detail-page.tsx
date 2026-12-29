@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { Album } from "@photo/shared";
+import type { Album, ResolvedPhotoParallax } from "@photo/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
@@ -296,14 +296,14 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     onError: fail,
   });
 
-  /** 保存照片视差参数；null = 恢复组件默认（两列清空）。 */
+  /** 保存照片视差参数；null = 恢复应用默认（JSONB 清空）。 */
   const saveParallaxMutation = useMutation({
     mutationFn: ({
       photoId,
       params,
     }: {
       photoId: string;
-      params: { strength: number; focusDepth: number } | null;
+      params: ResolvedPhotoParallax | null;
     }) =>
       apiFetch(`/admin/photos/${photoId}`, {
         method: "PATCH",

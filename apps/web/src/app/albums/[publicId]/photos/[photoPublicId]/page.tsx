@@ -84,7 +84,7 @@ async function PhotoContent({ params }: PageProps) {
           ← {album.title}
         </Link>
         <div className="flex items-center gap-3">
-          {display && photo.depthUrl && (
+          {display && photo.depthUrl && photo.parallax.disabled !== true && (
             <ParallaxPhotoButton
               alt={photo.title ?? "照片"}
               depthSrc={photo.depthUrl}

@@ -1,5 +1,7 @@
 "use client";
 
+import type { PhotoParallax } from "@photo/shared";
+import { resolvePhotoParallax } from "@photo/shared";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { lockPageScroll } from "@/lib/scroll-lock";
@@ -21,16 +23,13 @@ function ensureParallaxDefined(): Promise<void> {
   return definePromise;
 }
 
-export interface ParallaxParams {
-  strength: number | null;
-  focusDepth: number | null;
-}
+export type ParallaxParams = PhotoParallax;
 
 export interface ParallaxViewerProps {
   src: string;
   depthSrc: string;
   alt: string;
-  /** 照片视差参数；null/未传 = 组件默认（仅非 null 项拼成属性）。 */
+  /** 照片视差参数；null/未传项取应用默认（idle 默认 sway）。 */
   params?: ParallaxParams | null;
   onClose: () => void;
 }
@@ -46,13 +45,20 @@ export function ParallaxViewer({
   const [effectEnabled, setEffectEnabled] = useState(true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
-  const parallaxAttrs: { strength?: number; "focus-depth"?: number } = {};
-  if (params?.strength != null) {
-    parallaxAttrs.strength = params.strength;
-  }
-  if (params?.focusDepth != null) {
-    parallaxAttrs["focus-depth"] = params.focusDepth;
-  }
+  const resolved = resolvePhotoParallax(params);
+  const parallaxAttrs = {
+    strength: resolved.strength,
+    "focus-depth": resolved.focusDepth,
+    smoothing: resolved.smoothing,
+    trigger: resolved.trigger,
+    "trigger-target": resolved.triggerTarget,
+    idle: resolved.idle,
+    multiplier: `${resolved.multiplierX} ${resolved.multiplierY}`,
+    zoom: resolved.zoom,
+    "focus-blur": resolved.focusBlur,
+    "focus-blur-on": resolved.focusBlurOn,
+    disabled: resolved.disabled,
+  };
 
   useEffect(() => {
     void ensureParallaxDefined();
