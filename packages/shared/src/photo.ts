@@ -280,3 +280,40 @@ export const batchDeletePhotosInputSchema = z.object({
 export type BatchDeletePhotosInput = z.infer<
   typeof batchDeletePhotosInputSchema
 >;
+
+/** 批量深度图入队模式：pending=缺失或失败；failed=仅失败；all=全部强制重算。 */
+export const batchRebuildDepthModeSchema = z.enum(["pending", "failed", "all"]);
+export type BatchRebuildDepthMode = z.infer<typeof batchRebuildDepthModeSchema>;
+
+/** 单次批量重算深度图最多入队的照片数（API 与 schema 共用，避免多处字面量漂移）。 */
+export const MAX_DEPTH_BATCH = 500;
+
+/** 批量回填/重试/重算深度图（管理端 rebuild-depth/batch；albumId 与 photoIds 互斥，都不给 = 全库）。 */
+export const batchRebuildDepthInputSchema = z
+  .object({
+    albumId: z.string().min(1, "专辑 ID 不能为空").optional(),
+    photoIds: z
+      .array(z.string().min(1, "照片 ID 不能为空"))
+      .min(1, "至少选择一张照片")
+      .max(MAX_DEPTH_BATCH, `单次最多 ${MAX_DEPTH_BATCH} 张照片`)
+      .optional(),
+    mode: batchRebuildDepthModeSchema.default("pending"),
+  })
+  .refine(
+    (value) => !(value.albumId !== undefined && value.photoIds !== undefined),
+    { message: "albumId 与 photoIds 不能同时提供" },
+  );
+export type BatchRebuildDepthInput = z.infer<
+  typeof batchRebuildDepthInputSchema
+>;
+
+/** 批量重算深度图结果计数（允许部分失败，HTTP 200 返回计数）。 */
+export const batchRebuildDepthResultSchema = z.object({
+  queued: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  skipped: z.number().int().min(0),
+  remaining: z.number().int().min(0),
+});
+export type BatchRebuildDepthResult = z.infer<
+  typeof batchRebuildDepthResultSchema
+>;
