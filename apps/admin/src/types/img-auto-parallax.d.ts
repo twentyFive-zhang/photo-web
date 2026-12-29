@@ -9,7 +9,13 @@ declare module "react" {
       > & {
         src?: string;
         "src-depth"?: string;
+        srcset?: string;
+        sizes?: string;
         alt?: string;
+        width?: number | string;
+        height?: number | string;
+        loading?: "eager" | "lazy";
+        decoding?: "async" | "sync" | "auto";
         strength?: number | string;
         "focus-depth"?: number | string;
         smoothing?: number | string;
@@ -22,6 +28,7 @@ declare module "react" {
         "focus-blur-on"?: string;
         disabled?: boolean | string;
         cutoff?: number | string;
+        layer?: "image" | "foreground" | "flat" | "background" | string;
         "cache-model"?: string;
         model?: string;
       };

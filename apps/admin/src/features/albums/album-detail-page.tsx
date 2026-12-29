@@ -4,7 +4,6 @@ import {
   type BatchRebuildDepthInput,
   type BatchRebuildDepthResult,
   displayNameOf,
-  type PhotoDepth,
   type ResolvedPhotoParallax,
 } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,10 +31,18 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DepthBadge } from "@/components/depth-badge";
 import { ParallaxViewer } from "@/components/parallax-viewer";
 import { PhotoLightbox } from "@/components/photo-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Form,
   FormControl,
@@ -48,6 +55,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, mediaUrl } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { createDepthPollTimer, summarizeDepths } from "@/lib/depth-poll";
+import { buildBatchDepthToast } from "@/lib/depth-toast";
 import {
   AdminShell,
   type AlbumPhotoRow,
@@ -55,7 +64,6 @@ import {
   useInvalidateAlbum,
 } from "@/lib/shell";
 import { AlbumAddPhotosDialog } from "./album-add-photos-dialog";
-import { createDepthPollTimer, summarizeDepths } from "./depth-poll";
 import { ImportJobBanner } from "./import-job-banner";
 import { QrDialog } from "./qr-dialog";
 
@@ -66,39 +74,14 @@ const photoEditSchema = z.object({
 });
 type PhotoEditValues = z.infer<typeof photoEditSchema>;
 
+const renameAlbumSchema = z.object({
+  title: z.string().trim().min(1, "标题不能为空").max(200, "标题最长 200 字"),
+});
+type RenameAlbumValues = z.infer<typeof renameAlbumSchema>;
+
 function thumbUrl(photo: AlbumPhotoRow): string | null {
   const thumb = photo.renditions.find((r) => r.variant === "THUMB");
   return thumb ? mediaUrl(thumb.key) : null;
-}
-
-/** 批量深度入队结果 → 统一 toast 文案/级别（覆盖部分失败与未入队剩余）。 */
-function buildBatchDepthToast(result: BatchRebuildDepthResult): {
-  level: "success" | "error" | "info";
-  message: string;
-} {
-  const remainingText =
-    result.remaining > 0 ? `还有 ${result.remaining} 张未入队，可再次点击` : "";
-  if (result.queued > 0) {
-    const parts = [`已入队 ${result.queued} 张深度图`];
-    if (result.failed > 0) {
-      parts.push(`${result.failed} 张入队失败`);
-    }
-    if (remainingText) {
-      parts.push(remainingText);
-    }
-    return { level: "success", message: parts.join("，") };
-  }
-  if (result.failed > 0) {
-    const parts = [`${result.failed} 张入队失败`];
-    if (remainingText) {
-      parts.push(remainingText);
-    }
-    return { level: "error", message: parts.join("，") };
-  }
-  if (remainingText) {
-    return { level: "info", message: remainingText };
-  }
-  return { level: "info", message: "没有需要处理的照片" };
 }
 
 export function AlbumDetailPage() {
@@ -122,11 +105,14 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const [editing, setEditing] = useState<AlbumPhotoRow | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [viewing, setViewing] = useState<number | null>(null);
   const [parallax, setParallax] = useState<{
     photoId: string;
     src: string;
     alt: string;
+    width: number;
+    height: number;
   } | null>(null);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchRemoveOpen, setBatchRemoveOpen] = useState(false);
@@ -265,6 +251,22 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       toast.success(
         album.visibility === "PUBLIC" ? "专辑已公开" : "专辑已设为仅链接可见",
       );
+      invalidate();
+    },
+    onError: fail,
+  });
+
+  /** 重命名专辑：纯站内更新，成功后立即更新标题并失效相关查询。 */
+  const renameMutation = useMutation({
+    mutationFn: (title: string) =>
+      apiFetch<Album>(`/admin/albums/${albumId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title }),
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["album", albumId], updated);
+      toast.success("专辑已重命名");
+      setRenameOpen(false);
       invalidate();
     },
     onError: fail,
@@ -420,6 +422,8 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       photoId: photo.id,
       src: mediaUrl(display.key),
       alt: photo.title ?? "照片",
+      width: display.width,
+      height: display.height,
     });
   }
 
@@ -475,6 +479,14 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         </div>
         {album && (
           <div className="flex shrink-0 items-center gap-2">
+            <Button
+              onClick={() => setRenameOpen(true)}
+              type="button"
+              variant="outline"
+            >
+              <Pencil size={15} />
+              重命名
+            </Button>
             <Button
               onClick={() => setShowQr(true)}
               type="button"
@@ -681,6 +693,16 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         />
       )}
 
+      {album && renameOpen && (
+        <RenameAlbumDialog
+          initialTitle={album.title}
+          key={album.id}
+          onClose={() => setRenameOpen(false)}
+          onRename={(title) => renameMutation.mutate(title)}
+          pending={renameMutation.isPending}
+        />
+      )}
+
       <AlbumAddPhotosDialog
         albumId={albumId}
         albumTenantId={album?.tenantId ?? user?.tenantId ?? ""}
@@ -772,6 +794,8 @@ function AlbumDetail({ albumId }: { albumId: string }) {
           rebuildPending={rebuildDepthMutation.isPending}
           savePending={saveParallaxMutation.isPending}
           src={parallax.src}
+          height={parallax.height}
+          width={parallax.width}
         />
       )}
 
@@ -984,44 +1008,71 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   );
 }
 
-function DepthBadge({ depth }: { depth: PhotoDepth | null }) {
-  if (depth === null) {
-    return (
-      <Badge title="深度图未生成" variant="outline">
-        未生成
-      </Badge>
-    );
-  }
-  switch (depth.status) {
-    case "READY":
-      return (
-        <Badge title="深度图已就绪" variant="success">
-          就绪
-        </Badge>
-      );
-    case "QUEUED":
-      return <Badge title="深度图排队中">排队中</Badge>;
-    case "PROCESSING":
-      return (
-        <Badge
-          aria-label={depth.error ? `深度图计算中：${depth.error}` : undefined}
-          className="bg-blue-900/60 text-blue-300"
-          title={depth.error ?? "深度图计算中"}
-        >
-          计算中
-        </Badge>
-      );
-    case "FAILED":
-      return (
-        <Badge
-          aria-label={depth.error ? `深度图失败：${depth.error}` : undefined}
-          className="bg-red-900/60 text-red-300"
-          title={depth.error ?? "深度图生成失败"}
-        >
-          失败
-        </Badge>
-      );
-  }
+function RenameAlbumDialog({
+  initialTitle,
+  onClose,
+  onRename,
+  pending,
+}: {
+  initialTitle: string;
+  onClose: () => void;
+  onRename: (title: string) => void;
+  pending: boolean;
+}) {
+  const form = useForm<RenameAlbumValues>({
+    resolver: zodResolver(renameAlbumSchema),
+    defaultValues: { title: initialTitle },
+  });
+
+  return (
+    <Dialog
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      open
+    >
+      <DialogContent
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          form.setFocus("title");
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>重命名专辑</DialogTitle>
+        </DialogHeader>
+        <Form {...form}>
+          <form
+            className="space-y-4"
+            onSubmit={form.handleSubmit((values) => {
+              onRename(values.title.trim());
+            })}
+          >
+            <FormField
+              control={form.control}
+              name="title"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>专辑标题</FormLabel>
+                  <FormControl>
+                    <Input maxLength={200} {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <DialogFooter>
+              <Button onClick={onClose} type="button" variant="ghost">
+                取消
+              </Button>
+              <Button disabled={pending} type="submit">
+                {pending ? "保存中…" : "保存"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function PhotoEditPanel({

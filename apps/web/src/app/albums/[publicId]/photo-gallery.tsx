@@ -13,15 +13,66 @@ import {
   parallaxAttrs,
 } from "@/lib/parallax";
 import { useParallaxEffectPreference } from "@/lib/parallax-preference";
-import { exifLine } from "@/lib/photo";
+import { buildSrcSet, exifLine } from "@/lib/photo";
+import { useParallaxActiveRenderer } from "@/lib/use-parallax-active-renderer";
 
 interface GalleryItem {
   photo: PublicPhoto;
   src: string;
+  srcSet: string | undefined;
   width: number;
   height: number;
   alt: string;
   capable: boolean;
+}
+
+/** 对应 max-w-6xl px-6 + columns-1/2/3 gap-3 的实际展示宽度。 */
+const GALLERY_SIZES =
+  "(min-width: 1152px) 360px, (min-width: 1024px) calc((100vw - 72px) / 3), (min-width: 640px) calc((100vw - 60px) / 2), calc(100vw - 48px)";
+
+/** 图库视差图：先以 image 层渲染，WebGPU 实际就绪后才切到期望的非 image 层。 */
+function GalleryParallaxImage({
+  item,
+  depthSrc,
+}: {
+  item: GalleryItem;
+  depthSrc: string;
+}) {
+  const { ref, activeRenderer } = useParallaxActiveRenderer({
+    active: true,
+    src: item.src,
+    depthSrc,
+  });
+  return (
+    <img-auto-parallax
+      {...parallaxAttrs(item.photo.parallax, { activeRenderer })}
+      alt={item.alt}
+      className="block h-auto w-full rounded-[8px] bg-neutral-900"
+      decoding="async"
+      height={item.height}
+      loading="lazy"
+      ref={ref}
+      sizes={GALLERY_SIZES}
+      src={item.src}
+      src-depth={depthSrc}
+      srcset={item.srcSet}
+      width={item.width}
+    >
+      {/* 自定义元素尚未定义/加载失败时的静态兜底，定义后由 Shadow DOM 接管 */}
+      {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
+      <img
+        alt={item.alt}
+        className="block h-auto w-full rounded-[8px]"
+        decoding="async"
+        height={item.height}
+        loading="lazy"
+        sizes={GALLERY_SIZES}
+        src={item.src}
+        srcSet={item.srcSet}
+        width={item.width}
+      />
+    </img-auto-parallax>
+  );
 }
 
 export function PhotoGallery({
@@ -46,6 +97,7 @@ export function PhotoGallery({
           {
             photo,
             src: rendition.url,
+            srcSet: buildSrcSet(photo.renditions),
             width: rendition.width,
             height: rendition.height,
             alt: photo.title ?? "照片",
@@ -67,6 +119,8 @@ export function PhotoGallery({
         title: item.photo.title,
         exif: exifLine(item.photo),
         caption: item.photo.caption,
+        width: item.width,
+        height: item.height,
       })),
     [items],
   );
@@ -121,35 +175,21 @@ export function PhotoGallery({
               }}
             >
               {ready && effectEnabled && item.capable && item.photo.depthUrl ? (
-                <img-auto-parallax
-                  {...parallaxAttrs(item.photo.parallax)}
-                  alt={item.alt}
-                  className="block h-auto w-full rounded-[8px] bg-neutral-900"
-                  height={item.height}
-                  loading="lazy"
-                  src={item.src}
-                  src-depth={item.photo.depthUrl}
-                  width={item.width}
-                >
-                  {/* 自定义元素尚未定义/加载失败时的静态兜底，定义后由 Shadow DOM 接管 */}
-                  {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
-                  <img
-                    alt={item.alt}
-                    className="block h-auto w-full rounded-[8px]"
-                    height={item.height}
-                    loading="lazy"
-                    src={item.src}
-                    width={item.width}
-                  />
-                </img-auto-parallax>
+                <GalleryParallaxImage
+                  depthSrc={item.photo.depthUrl}
+                  item={item}
+                />
               ) : (
                 // biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化
                 <img
                   alt={item.alt}
                   className="block h-auto w-full rounded-[8px] bg-neutral-900"
+                  decoding="async"
                   height={item.height}
                   loading="lazy"
+                  sizes={GALLERY_SIZES}
                   src={item.src}
+                  srcSet={item.srcSet}
                   width={item.width}
                 />
               )}

@@ -1,13 +1,28 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { displayNameOf, type Photo, type UserSummary } from "@photo/shared";
+import {
+  type BatchRebuildDepthMode,
+  type BatchRebuildDepthResult,
+  displayNameOf,
+  type Photo,
+  type UserSummary,
+} from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { Images, Pencil, Search, Trash2 } from "lucide-react";
+import {
+  Images,
+  Pencil,
+  RefreshCcw,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { DepthBadge } from "@/components/depth-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -35,6 +50,14 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, mediaUrl } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { createDepthPollTimer, summarizeDepths } from "@/lib/depth-poll";
+import {
+  batchSelectionAction,
+  buildBatchDepthToast,
+  sliceDepthBatch,
+  withDepthBatchOverflow,
+} from "@/lib/depth-toast";
 import { AdminShell } from "@/lib/shell";
 
 const ALL_TENANTS = "__all__";
@@ -58,10 +81,14 @@ function thumbUrl(photo: Photo): string | null {
 export function PhotosPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === "super_admin";
   const { tenantId } = useSearch({ from: "/authed/super/photos" });
   const [keyword, setKeyword] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<Photo | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Photo | null>(null);
+  const depthPollTimer = useMemo(() => createDepthPollTimer(), []);
 
   const usersQuery = useQuery({
     queryKey: ["users"],
@@ -76,6 +103,10 @@ export function PhotosPage() {
           ? `/admin/photos?tenantId=${encodeURIComponent(tenantId)}`
           : "/admin/photos",
       ),
+    // 深度图在途时 2s 轮询本身就是重试：关掉 react-query 内部重试避免请求放大，
+    // 连续失败 3 次退避 60s 探测，全部终态自动停止（见 lib/depth-poll.ts）。
+    retry: false,
+    refetchInterval: (query) => depthPollTimer(query.state),
   });
 
   const invalidate = () =>
@@ -93,25 +124,142 @@ export function PhotosPage() {
     },
   });
 
+  interface DepthBatchVariables {
+    mode: BatchRebuildDepthMode;
+    photoIds: string[];
+    overflow: number;
+    fromSelection: boolean;
+  }
+
+  /** 批量深度入队：始终显式带当前范围目标 photoIds（绝不发无 scope 请求）。 */
+  const batchDepthMutation = useMutation({
+    mutationFn: ({ mode, photoIds }: DepthBatchVariables) =>
+      apiFetch<BatchRebuildDepthResult>("/admin/photos/rebuild-depth/batch", {
+        method: "POST",
+        body: JSON.stringify({ photoIds, mode }),
+      }),
+    onSuccess: (result, variables) => {
+      const toastResult = withDepthBatchOverflow(result, variables.overflow);
+      const { level, message } = buildBatchDepthToast(toastResult);
+      if (level === "success") {
+        toast.success(message);
+      } else if (level === "error") {
+        toast.error(message);
+      } else {
+        toast(message);
+      }
+      if (variables.fromSelection) {
+        const action = batchSelectionAction(
+          variables.photoIds,
+          result,
+          variables.overflow,
+        );
+        if (action.type === "clear") {
+          setSelected(new Set());
+        } else if (action.type === "remove" && action.ids.length > 0) {
+          setSelected((current) => {
+            const next = new Set(current);
+            for (const id of action.ids) {
+              next.delete(id);
+            }
+            return next;
+          });
+        }
+      }
+      void invalidate();
+    },
+    onError: (err: Error) => {
+      toast.error(err.message);
+    },
+  });
+
   const tenants = usersQuery.data ?? [];
   const selectedTenant = tenantId
     ? tenants.find((item) => item.tenantId === tenantId)
     : undefined;
 
+  const allPhotos = useMemo(() => photosQuery.data ?? [], [photosQuery.data]);
+
   const photos = useMemo(() => {
-    const list = photosQuery.data ?? [];
     const kw = keyword.trim().toLowerCase();
-    if (!kw) return list;
-    return list.filter(
+    if (!kw) return allPhotos;
+    return allPhotos.filter(
       (photo) =>
         (photo.title ?? "").toLowerCase().includes(kw) ||
         photo.publicId.toLowerCase().includes(kw) ||
         photo.ownerUsername.toLowerCase().includes(kw) ||
         (photo.ownerNickname ?? "").toLowerCase().includes(kw),
     );
-  }, [photosQuery.data, keyword]);
+  }, [allPhotos, keyword]);
+
+  const selectedIds = useMemo(
+    () =>
+      photos.filter((photo) => selected.has(photo.id)).map((photo) => photo.id),
+    [photos, selected],
+  );
+  const allSelected = photos.length > 0 && selectedIds.length === photos.length;
+  const someSelected = selectedIds.length > 0 && !allSelected;
+
+  const depthSummary = summarizeDepths(allPhotos);
+  const depthPendingCount = depthSummary.missing + depthSummary.failed;
+  const depthPercent =
+    depthSummary.total > 0
+      ? Math.round((depthSummary.ready / depthSummary.total) * 100)
+      : 0;
+
+  function enqueueDepthBatch(
+    mode: BatchRebuildDepthMode,
+    ids: string[],
+    fromSelection: boolean,
+  ) {
+    if (ids.length === 0) return;
+    const { photoIds, overflow } = sliceDepthBatch(ids);
+    batchDepthMutation.mutate({ mode, photoIds, overflow, fromSelection });
+  }
+
+  function depthTargetIds(mode: "pending" | "failed"): string[] {
+    if (mode === "failed") {
+      return allPhotos
+        .filter((photo) => photo.depth?.status === "FAILED")
+        .map((photo) => photo.id);
+    }
+    return allPhotos
+      .filter(
+        (photo) => photo.depth === null || photo.depth.status === "FAILED",
+      )
+      .map((photo) => photo.id);
+  }
+
+  function toggleSelect(photoId: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(photoId)) {
+        next.delete(photoId);
+      } else {
+        next.add(photoId);
+      }
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (allSelected) {
+        for (const photo of photos) {
+          next.delete(photo.id);
+        }
+      } else {
+        for (const photo of photos) {
+          next.add(photo.id);
+        }
+      }
+      return next;
+    });
+  }
 
   function selectTenant(value: string) {
+    setSelected(new Set());
     void navigate({
       to: "/photos",
       search: value === ALL_TENANTS ? {} : { tenantId: value },
@@ -167,6 +315,52 @@ export function PhotosPage() {
           </div>
         </div>
 
+        {photos.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-1.5 text-sm text-neutral-400">
+              <input
+                aria-label="全选当前列表"
+                checked={allSelected}
+                className="h-4 w-4 accent-white"
+                onChange={toggleSelectAll}
+                ref={(element) => {
+                  if (element) element.indeterminate = someSelected;
+                }}
+                type="checkbox"
+              />
+              全选当前列表
+            </label>
+            {selectedIds.length > 0 && (
+              <>
+                <span className="text-sm text-neutral-400">
+                  已选 {selectedIds.length} 张
+                </span>
+                {isSuperAdmin && (
+                  <Button
+                    disabled={batchDepthMutation.isPending}
+                    onClick={() => enqueueDepthBatch("all", selectedIds, true)}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <RotateCcw size={13} />
+                    重算深度（{selectedIds.length}）
+                  </Button>
+                )}
+                <Button
+                  onClick={() => setSelected(new Set())}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <X size={13} />
+                  清空选择
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+
         {selectedTenant && (
           <p className="text-sm text-neutral-400">
             当前筛选：租户{" "}
@@ -177,17 +371,123 @@ export function PhotosPage() {
           </p>
         )}
 
-        {photosQuery.isPending && <p className="text-neutral-400">加载中…</p>}
-        {!photosQuery.isPending && photos.length === 0 && (
-          <p className="text-neutral-500">该筛选下没有照片。</p>
+        {/* 深度图整体进度面板（M5）：当前租户筛选范围有未就绪照片时才显示；全部就绪或空列表隐藏 */}
+        {depthSummary.ready < depthSummary.total && (
+          <div className="space-y-2 rounded-2xl border border-neutral-800 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-300">
+                <span>深度图进度</span>
+                <span className="text-neutral-500">
+                  {depthSummary.ready}/{depthSummary.total} 就绪
+                </span>
+              </div>
+              {isSuperAdmin && depthPendingCount > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    disabled={batchDepthMutation.isPending}
+                    onClick={() =>
+                      enqueueDepthBatch(
+                        "pending",
+                        depthTargetIds("pending"),
+                        false,
+                      )
+                    }
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <RefreshCcw size={12} />
+                    {depthPendingCount === depthSummary.failed &&
+                    depthSummary.missing === 0
+                      ? `重试失败（${depthPendingCount}）`
+                      : `回填深度（${depthPendingCount}）`}
+                  </Button>
+                  {depthSummary.failed > 0 && depthSummary.missing > 0 && (
+                    <Button
+                      disabled={batchDepthMutation.isPending}
+                      onClick={() =>
+                        enqueueDepthBatch(
+                          "failed",
+                          depthTargetIds("failed"),
+                          false,
+                        )
+                      }
+                      size="sm"
+                      type="button"
+                      variant="outline"
+                    >
+                      <RotateCcw size={12} />
+                      重试失败（{depthSummary.failed}）
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+            <div
+              aria-label="深度图就绪进度"
+              aria-valuemax={100}
+              aria-valuemin={0}
+              aria-valuenow={depthPercent}
+              className="h-1.5 overflow-hidden rounded-full bg-neutral-800"
+              role="progressbar"
+            >
+              <div
+                className="h-full rounded-full bg-neutral-300 transition-all"
+                style={{ width: `${depthPercent}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500">
+              {depthSummary.queued > 0 && (
+                <span>排队 {depthSummary.queued}</span>
+              )}
+              {depthSummary.processing > 0 && (
+                <span>计算中 {depthSummary.processing}</span>
+              )}
+              {depthSummary.failed > 0 && (
+                <span className="text-red-300">失败 {depthSummary.failed}</span>
+              )}
+              {depthSummary.missing > 0 && (
+                <span>未生成 {depthSummary.missing}</span>
+              )}
+            </div>
+          </div>
         )}
+
+        {photosQuery.isPending && <p className="text-neutral-400">加载中…</p>}
+        {photosQuery.isError && photosQuery.data === undefined && (
+          <div className="flex flex-wrap items-center gap-3 text-sm text-red-400">
+            <span>
+              照片加载失败：{photosQuery.error?.message ?? "未知错误"}
+            </span>
+            <Button
+              disabled={photosQuery.isFetching}
+              onClick={() => {
+                void photosQuery.refetch();
+              }}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <RotateCcw size={12} />
+              重试
+            </Button>
+          </div>
+        )}
+        {!photosQuery.isPending &&
+          !(photosQuery.isError && photosQuery.data === undefined) &&
+          photos.length === 0 && (
+            <p className="text-neutral-500">该筛选下没有照片。</p>
+          )}
 
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
           {photos.map((photo) => {
             const url = thumbUrl(photo);
+            const isSelected = selected.has(photo.id);
             return (
               <li
-                className="group relative overflow-hidden rounded-xl border border-neutral-800"
+                className={`group relative overflow-hidden rounded-xl border ${
+                  isSelected ? "border-white" : "border-neutral-800"
+                }`}
                 key={photo.id}
               >
                 {url ? (
@@ -202,13 +502,25 @@ export function PhotosPage() {
                     无预览
                   </div>
                 )}
-                <Badge
-                  className="absolute top-2 left-2"
-                  title={photo.ownerUsername}
-                  variant="secondary"
-                >
-                  {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
-                </Badge>
+
+                {/* 选择框 */}
+                <label className="absolute top-2 left-2 flex cursor-pointer items-center">
+                  <input
+                    aria-label={`选择 ${photo.title ?? photo.publicId}`}
+                    checked={isSelected}
+                    className="h-4 w-4 accent-white"
+                    onChange={() => toggleSelect(photo.id)}
+                    type="checkbox"
+                  />
+                </label>
+
+                {/* 右上角徽标堆叠：所有者 + 深度图状态 */}
+                <div className="absolute top-2 right-2 flex flex-col items-end gap-1">
+                  <Badge title={photo.ownerUsername} variant="secondary">
+                    {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
+                  </Badge>
+                  <DepthBadge depth={photo.depth} />
+                </div>
                 <div className="space-y-1 border-t border-neutral-800 p-2">
                   <p className="truncate text-sm text-neutral-200">
                     {photo.title ?? "未命名"}

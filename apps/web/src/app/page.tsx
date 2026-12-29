@@ -3,6 +3,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { fetchApi } from "@/lib/fetch-api";
+import { buildSrcSet } from "@/lib/photo";
 
 export default function Home() {
   return (
@@ -59,16 +60,19 @@ async function FeaturedStrip() {
       </div>
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {photos.map((photo) => {
-          const thumb = photo.renditions.find((r) => r.variant === "DISPLAY");
-          if (!thumb) return null;
+          const display = photo.renditions.find((r) => r.variant === "DISPLAY");
+          if (!display) return null;
           // 照片独立于专辑（ADR 0006）：未入任何专辑的精选照片不渲染跳转
           const image = (
             /* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */
             <img
               alt={photo.title ?? "精选照片"}
               className="aspect-square w-full rounded-xl object-cover transition-opacity hover:opacity-80"
+              decoding="async"
               loading="lazy"
-              src={thumb.url}
+              sizes="(min-width: 944px) 291px, (min-width: 640px) calc((100vw - 72px) / 3), calc((100vw - 60px) / 2)"
+              src={display.url}
+              srcSet={buildSrcSet(photo.renditions)}
             />
           );
           return (
