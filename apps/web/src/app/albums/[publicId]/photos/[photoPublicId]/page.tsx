@@ -43,7 +43,7 @@ export async function generateMetadata({
 
 export default function PhotoPage({ params }: PageProps) {
   return (
-    <main className="mx-auto min-h-screen max-w-5xl px-4 py-10 sm:px-6">
+    <main className="mx-auto w-full flex-1 max-w-5xl px-4 py-10 sm:px-6">
       {/* params 与 API 数据均为运行时数据，Suspense 内动态流式渲染 */}
       <Suspense fallback={<p className="text-neutral-500">加载中…</p>}>
         <PhotoContent params={params} />

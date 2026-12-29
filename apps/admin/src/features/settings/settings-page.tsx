@@ -113,7 +113,7 @@ function SettingsForm() {
   if (!settings) return null;
 
   return (
-    <main className="mx-auto min-h-screen max-w-3xl space-y-8 p-4 sm:p-8">
+    <main className="mx-auto flex-1 w-full max-w-3xl space-y-8 p-4 sm:p-8">
       <h1 className="flex items-center gap-2 text-2xl font-medium">
         <SettingsIcon size={22} />
         站点设置

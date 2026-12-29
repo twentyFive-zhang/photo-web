@@ -60,7 +60,7 @@ export function LoginPage() {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-neutral-400">
+      <div className="flex min-h-dvh items-center justify-center text-neutral-400">
         加载中…
       </div>
     );
@@ -70,7 +70,7 @@ export function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center px-4 py-10">
+    <main className="flex min-h-dvh items-center justify-center px-4 py-10">
       <Card className="w-full max-w-sm">
         <CardHeader>
           <CardTitle className="text-base text-neutral-100">
