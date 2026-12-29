@@ -598,8 +598,8 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
 
-      {/* 深度图整体进度面板（M4）：只读进度对登录用户可见，批量操作仅超管 */}
-      {photos.length > 0 && (
+      {/* 深度图整体进度面板（M4）：有未就绪照片（排队/计算中/失败/未生成）时才显示；全部就绪或空专辑隐藏。只读进度对登录用户可见，批量操作仅超管 */}
+      {depthSummary.ready < depthSummary.total && (
         <div className="space-y-2 rounded-2xl border border-neutral-800 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-300">
@@ -607,9 +607,6 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               <span className="text-neutral-500">
                 {depthSummary.ready}/{depthSummary.total} 就绪
               </span>
-              {depthSummary.ready === depthSummary.total && (
-                <span className="text-xs text-neutral-500">全部就绪</span>
-              )}
             </div>
             {isSuperAdmin && depthPendingCount > 0 && (
               <div className="flex flex-wrap items-center gap-2">
