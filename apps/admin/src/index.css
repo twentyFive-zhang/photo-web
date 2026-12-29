@@ -17,3 +17,29 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
+
+/* Dify 悬浮聊天窗口（ADR 0009）：embed.min.js 内联写死宽度，这里用 !important 覆盖为随视口自适应。
+ * 桌面：24rem–36rem 之间按 34vw 缩放；≤640px：左右各留 1rem 占满。
+ * 移动端宽度取 min(100vw - 2rem, 100% - 2rem)：100vw 含经典滚动条宽度，100% 按 ICB
+ * （iframe 直接挂 body）排除滚动条，取小避免左缘被裁；若 Dify 未来把 iframe 嵌入其他定位容器需复验。
+ * 注意：不要在本文件写气泡按钮的 id（Dify 注入样式的清理判据），否则开发模式会误删后台样式。 */
+#dify-chatbot-bubble-window {
+  width: clamp(24rem, 34vw, 36rem) !important;
+  max-width: calc(100vw - 2rem) !important;
+}
+
+/* 展开态（embed 内联 width: 48%）：保持更大窗口，同时避免移动端 min-width:24rem 溢出 */
+#dify-chatbot-bubble-window[style*="width: 48%"] {
+  width: clamp(24rem, 48vw, 40rem) !important;
+  min-width: 0 !important;
+  max-width: calc(100vw - 2rem) !important;
+}
+
+@media (max-width: 640px) {
+  #dify-chatbot-bubble-window,
+  #dify-chatbot-bubble-window[style*="width: 48%"] {
+    width: min(calc(100vw - 2rem), calc(100% - 2rem)) !important;
+    min-width: 0 !important;
+    max-width: calc(100vw - 2rem) !important;
+  }
+}
