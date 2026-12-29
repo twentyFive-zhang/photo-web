@@ -8,6 +8,8 @@ import {
   apiHealthSchema,
   baiduConnectionStatusSchema,
   baiduDirectoryListingSchema,
+  batchRebuildDepthInputSchema,
+  batchRebuildDepthResultSchema,
   createAlbumInputSchema,
   createBaiduImportInputSchema,
   featuredItemSchema,
@@ -44,6 +46,12 @@ export function buildOpenApiDocument(): OpenApiDocument {
   const album = albumSchema.meta({ id: "Album" });
   const photo = photoSchema.meta({ id: "Photo" });
   const photoDepth = photoDepthSchema.meta({ id: "PhotoDepth" });
+  const batchRebuildDepthInput = batchRebuildDepthInputSchema.meta({
+    id: "BatchRebuildDepthInput",
+  });
+  const batchRebuildDepthResult = batchRebuildDepthResultSchema.meta({
+    id: "BatchRebuildDepthResult",
+  });
   const tag = tagSchema.meta({ id: "Tag" });
   const featuredItem = featuredItemSchema.meta({ id: "FeaturedItem" });
   const siteSetting = siteSettingSchema.meta({ id: "SiteSetting" });
@@ -280,6 +288,20 @@ export function buildOpenApiDocument(): OpenApiDocument {
     tags: ["photos"],
     request: { params: z.object({ id: z.string() }) },
     responses: { ...noContent(), 404: { description: "不存在" } },
+  });
+  registry.registerPath({
+    method: "post",
+    path: "/api/admin/photos/rebuild-depth/batch",
+    summary:
+      "批量回填/重试/重算深度图（仅超管；专辑成员、指定照片或全库，按计数允许部分失败）",
+    description:
+      "mode: pending=深度记录缺失或 FAILED；failed=仅 FAILED；all=全部强制重算。任何模式下 QUEUED/PROCESSING 均跳过并计入 skipped；photoIds 去重、不存在或不可见 id 计入 skipped；单次最多入队 500 张，超出计入 remaining。单张入队失败计入 failed 并继续（HTTP 仍返回 200），区别于单张 rebuild-depth 的 503；队列不可用（Redis 离线/超时）时中止本轮，未处理候选计入 remaining。",
+    tags: ["photos"],
+    request: { body: { content: json(batchRebuildDepthInput) } },
+    responses: {
+      ...ok(batchRebuildDepthResult, "批量入队结果计数（允许部分失败）"),
+      404: { description: "专辑不存在（albumId 不存在或不可见）" },
+    },
   });
   registry.registerPath({
     method: "post",

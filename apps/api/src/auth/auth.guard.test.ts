@@ -402,6 +402,12 @@ describe("装饰器元数据（ADR 0008 路由白名单与角色约束）", () =
         ParallaxController.prototype.rebuildDepth,
       ),
     ).toBe(true);
+    expect(
+      Reflect.getMetadata(
+        SUPER_ADMIN_KEY,
+        ParallaxController.prototype.rebuildDepthBatch,
+      ),
+    ).toBe(true);
     // 专辑与照片日常接口对所有登录角色开放（无类级超管限制）
     expect(
       Reflect.getMetadata(SUPER_ADMIN_KEY, PhotoController),
