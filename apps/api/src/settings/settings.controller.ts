@@ -10,12 +10,15 @@ import {
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { SiteSetting, UpdateSiteSettingInput } from "@photo/shared";
 import { updateSiteSettingInputSchema } from "@photo/shared";
+import { SuperAdmin } from "../auth/current-user.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { SettingsService } from "./settings.service.js";
 
 const QR_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 
+/** 站点设置仅超管（ADR 0008：租户导航隐藏站点设置，后端角色拦截）。 */
+@SuperAdmin()
 @Controller("admin/settings")
 export class SettingsController {
   constructor(private readonly settingsService: SettingsService) {}

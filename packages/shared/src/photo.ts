@@ -245,6 +245,10 @@ export const photoSchema = z.object({
   height: z.number().int(),
   exif: z.record(z.string(), z.unknown()).nullable(),
   renditions: z.array(photoRenditionSchema),
+  /** 归属租户（ADR 0008：照片归属租户创建后不可变）。 */
+  tenantId: z.string(),
+  /** 归属租户名（= 所有者用户名；超管视图展示所有者标识用）。 */
+  ownerUsername: z.string(),
   /** 深度图预计算状态（未入队/历史照片为 null）。 */
   depth: photoDepthSchema.nullable(),
   /** 视差可调参数（后台视图恒为对象，值可为 null = 组件默认）。 */

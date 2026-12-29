@@ -6,6 +6,8 @@ import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import { AlbumModule } from "./album/album.module.js";
 import { AppController } from "./app.controller.js";
 import { AppService } from "./app.service.js";
+import { AuthGuard } from "./auth/auth.guard.js";
+import { AuthModule } from "./auth/auth.module.js";
 import { BaiduModule } from "./baidu/baidu.module.js";
 import { validateEnv } from "./config/env.js";
 import { FeaturedModule } from "./featured/featured.module.js";
@@ -56,6 +58,7 @@ function redisConnectionOptions(config: ConfigService) {
     }),
     PrismaModule,
     StorageModule,
+    AuthModule,
     AlbumModule,
     PhotoModule,
     ParallaxModule,
@@ -67,6 +70,11 @@ function redisConnectionOptions(config: ConfigService) {
     NetdiskModule,
   ],
   controllers: [AppController],
-  providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [
+    AppService,
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    // 鉴权守卫排在限流之后：登录限速先计数，再判断登录态/角色/强制改密
+    { provide: APP_GUARD, useClass: AuthGuard },
+  ],
 })
 export class AppModule {}

@@ -29,10 +29,7 @@ import type { Env } from "../config/env.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { StorageService } from "../storage/storage.service.js";
-import {
-  NETDISK_LIBRARY_DIR,
-  netdiskLibraryFilename,
-} from "./netdisk-paths.js";
+import { netdiskLibraryPath } from "./netdisk-paths.js";
 
 /** 待导入文件在扫描报告中的明细展示上限（全量看 pendingCount）。 */
 export const PENDING_FILES_REPORT_LIMIT = 200;
@@ -86,7 +83,7 @@ type PushAllState = { queued: number; done: number; failed: number };
 
 /**
  * 网盘母版同步编排（ADR 0005 母版权威 + ADR 0006 目录解耦）：
- * - 上行：push（单张）/ pushAll（存量回填），落点统一 /apps/{应用名}/library/
+ * - 上行：push（单张）/ pushAll（存量回填），落点统一 /apps/{应用名}/library/{username}/
  *   （publicId 命名），三阶段上传成功后回写 fsid 索引并删除本地暂存原件
  * - 下行：scan（发现待导入文件 + 按 fsId 刷新路径缓存 + 母本丢失告警），
  *   不建专辑、不自动导入
@@ -640,10 +637,10 @@ export class NetdiskSyncService implements OnModuleInit {
   }
 
   /**
-   * 上行推送单张照片（push 任务的执行体，ADR 0006 统一落点）：
+   * 上行推送单张照片（push 任务的执行体，ADR 0008 分租户落点）：
    * 读暂存原件 → 整体/首片/分片 MD5 → precreate → 4MB 分片 superfile2 →
    * create → 回写 fsid 索引 → 删除本地暂存原件（仅原件，变体保留）。
-   * 落点固定 /apps/{应用名}/library/{publicId}.{ext}——目录名不再由专辑标题
+   * 落点固定 /apps/{应用名}/library/{username}/{publicId}.{ext}——目录名不再由专辑标题
    * 派生，library/ 下结构不承载任何系统语义（管理员可自由移动，扫描按 fsId
    * 刷新路径缓存）。
    * 已同步（netdiskFsId 已设）直接跳过——网盘导入回写与推送入队有竞态，这里兜底
@@ -657,6 +654,7 @@ export class NetdiskSyncService implements OnModuleInit {
         publicId: true,
         originalKey: true,
         netdiskFsId: true,
+        tenant: { select: { name: true } },
       },
     });
     if (!photo || photo.netdiskFsId) {
@@ -675,11 +673,14 @@ export class NetdiskSyncService implements OnModuleInit {
     }
 
     const appDir = await this.resolveAppDir();
-    // 统一母版落点：/apps/{应用名}/library/{publicId}.{ext}（ADR 0006）
-    const path = `${appDir}/${NETDISK_LIBRARY_DIR}/${netdiskLibraryFilename({
+    // 统一母版落点：/apps/{应用名}/library/{username}/{publicId}.{ext}（ADR 0008；
+    // 主租户 username = admin；存量旧落点 library/{publicId}.{ext} 原地不动按 fsId 兼容）
+    const path = netdiskLibraryPath({
+      appDir,
+      username: photo.tenant.name,
       publicId: photo.publicId,
       originalKey: photo.originalKey,
-    })}`;
+    });
     const buffer = await this.storage.get(photo.originalKey);
 
     // 分片 MD5 + 整体/首 256KB MD5（秒传探测参数，不依赖成功）

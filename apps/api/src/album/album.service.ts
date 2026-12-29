@@ -7,6 +7,7 @@ import type {
   AddAlbumPhotosInput,
   Album,
   AlbumPhoto,
+  AuthUser,
   CreateAlbumInput,
   DepthStatus,
   PhotoSummary,
@@ -18,6 +19,7 @@ import type {
   UpdateAlbumInput,
 } from "@photo/shared";
 import { Prisma } from "@prisma/client";
+import { publicAuthorOf } from "../auth/tenant.util.js";
 import { generatePublicId, generateShareToken } from "../common/id.js";
 import { toPhotoDepth, toPhotoParallax } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -33,6 +35,7 @@ const isUniqueViolation = (
 
 /** 生效封面回落来源：成员排序第一张（带 THUMB rendition 供列表缩略图）。 */
 const albumInclude = {
+  tenant: { select: { name: true } },
   coverPhoto: {
     include: { renditions: { where: { variant: "THUMB" as const } } },
   },
@@ -77,18 +80,29 @@ function toAlbum(album: AlbumWithCover): Album {
     visibility: album.visibility,
     publishedAt: album.publishedAt?.toISOString() ?? null,
     photoCount: album._count.members,
+    tenantId: album.tenantId,
+    ownerUsername: album.tenant.name,
     createdAt: album.createdAt.toISOString(),
     updatedAt: album.updatedAt.toISOString(),
   };
 }
 
+/** 租户作用域：超管不受租户限制，普通用户只看自己租户。 */
+function tenantScope(user: AuthUser): { tenantId?: string } {
+  return user.role === "super_admin" ? {} : { tenantId: user.tenantId };
+}
+
+/**
+ * 取可访问专辑（超管任意租户；普通用户仅本租户，跨租户按不存在处理不泄漏存在性）。
+ */
 async function requireAlbum(
   prisma: PrismaService,
+  user: AuthUser,
   albumId: string,
-): Promise<{ id: string; publishedAt: Date | null }> {
-  const album = await prisma.album.findUnique({
-    where: { id: albumId },
-    select: { id: true, publishedAt: true },
+): Promise<{ id: string; tenantId: string; publishedAt: Date | null }> {
+  const album = await prisma.album.findFirst({
+    where: { id: albumId, ...tenantScope(user) },
+    select: { id: true, tenantId: true, publishedAt: true },
   });
   if (!album) {
     throw new NotFoundException("专辑不存在");
@@ -114,17 +128,18 @@ export class AlbumService {
     private readonly storage: StorageService,
   ) {}
 
-  async list(): Promise<Album[]> {
+  async list(user: AuthUser): Promise<Album[]> {
     const albums = await this.prisma.album.findMany({
+      where: tenantScope(user),
       orderBy: { createdAt: "desc" },
       include: albumInclude,
     });
     return albums.map(toAlbum);
   }
 
-  async get(id: string): Promise<Album> {
-    const album = await this.prisma.album.findUnique({
-      where: { id },
+  async get(user: AuthUser, id: string): Promise<Album> {
+    const album = await this.prisma.album.findFirst({
+      where: { id, ...tenantScope(user) },
       include: albumInclude,
     });
     if (!album) {
@@ -133,7 +148,7 @@ export class AlbumService {
     return toAlbum(album);
   }
 
-  async create(input: CreateAlbumInput): Promise<Album> {
+  async create(user: AuthUser, input: CreateAlbumInput): Promise<Album> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const album = await this.prisma.album.create({
@@ -142,6 +157,7 @@ export class AlbumService {
             shareToken: generateShareToken(),
             title: input.title,
             description: input.description ?? null,
+            tenantId: user.tenantId,
           },
           include: albumInclude,
         });
@@ -160,8 +176,12 @@ export class AlbumService {
    * 更新专辑元数据（ADR 0006：改名是纯站内操作，零网盘 API 调用）。
    * coverPhotoId 必须指向本专辑成员照片（封面仍是 Album 字段）。
    */
-  async update(id: string, input: UpdateAlbumInput): Promise<Album> {
-    const existing = await requireAlbum(this.prisma, id);
+  async update(
+    user: AuthUser,
+    id: string,
+    input: UpdateAlbumInput,
+  ): Promise<Album> {
+    const existing = await requireAlbum(this.prisma, user, id);
 
     if (input.coverPhotoId) {
       const member = await this.prisma.albumPhoto.findUnique({
@@ -202,14 +222,16 @@ export class AlbumService {
    * 删除专辑 = 仅站内下架：删专辑行（成员关系级联），照片保留在照片库，
    * 网盘侧零调用（ADR 0006 解耦 + 删除不碰网盘不变量）。
    */
-  async remove(id: string): Promise<void> {
+  async remove(user: AuthUser, id: string): Promise<void> {
+    await requireAlbum(this.prisma, user, id);
     await this.prisma.album.delete({ where: { id } }).catch(() => {
       throw new NotFoundException("专辑不存在");
     });
   }
 
   /** 轮换 shareToken：旧链接立即失效。 */
-  async rotateShareToken(id: string): Promise<Album> {
+  async rotateShareToken(user: AuthUser, id: string): Promise<Album> {
+    await requireAlbum(this.prisma, user, id);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const album = await this.prisma.album.update({
@@ -234,8 +256,8 @@ export class AlbumService {
   }
 
   /** 专辑成员照片：按成员关系 sortOrder 输出（形状同 shared AlbumPhoto）。 */
-  async getPhotos(albumId: string) {
-    await requireAlbum(this.prisma, albumId);
+  async getPhotos(user: AuthUser, albumId: string) {
+    await requireAlbum(this.prisma, user, albumId);
 
     const members = await this.prisma.albumPhoto.findMany({
       where: { albumId },
@@ -243,6 +265,7 @@ export class AlbumService {
       include: {
         photo: {
           include: {
+            tenant: { select: { name: true } },
             renditions: true,
             depth: true,
             tags: { include: { tag: true } },
@@ -265,6 +288,8 @@ export class AlbumService {
       caption: photo.caption,
       originalKey: photo.originalKey,
       sha256: photo.sha256,
+      tenantId: photo.tenantId,
+      ownerUsername: photo.tenant.name,
       width: photo.width,
       height: photo.height,
       exif: (photo.exif as AlbumPhoto["exif"]) ?? null,
@@ -287,15 +312,23 @@ export class AlbumService {
    * 锁后过滤已是成员的照片，只对新增成员批量写入（序号连续，不产生空洞），
    * 单条 createMany 替代逐条 upsert，避免大提交触发交互式事务 5s 超时。
    */
-  async addPhotos(albumId: string, input: AddAlbumPhotosInput): Promise<void> {
-    await requireAlbum(this.prisma, albumId);
+  async addPhotos(
+    user: AuthUser,
+    albumId: string,
+    input: AddAlbumPhotosInput,
+  ): Promise<void> {
+    const album = await requireAlbum(this.prisma, user, albumId);
 
     const existingPhotos = await this.prisma.photo.findMany({
       where: { id: { in: input.photoIds } },
-      select: { id: true },
+      select: { id: true, tenantId: true },
     });
     if (existingPhotos.length !== input.photoIds.length) {
       throw new NotFoundException("存在不存在的照片");
+    }
+    // 归属不变量（ADR 0008）：照片只能加入同租户专辑（超管也不可跨租户挑图）
+    if (existingPhotos.some((photo) => photo.tenantId !== album.tenantId)) {
+      throw new BadRequestException("照片只能加入同租户专辑");
     }
 
     await this.prisma.$transaction(
@@ -332,10 +365,11 @@ export class AlbumService {
 
   /** 移出成员：只拆成员关系，照片本身保留在照片库。与 add/reorder 一样先锁专辑行，成员集变更完全串行化。 */
   async removePhotos(
+    user: AuthUser,
     albumId: string,
     input: RemoveAlbumPhotosInput,
   ): Promise<void> {
-    await requireAlbum(this.prisma, albumId);
+    await requireAlbum(this.prisma, user, albumId);
     await this.prisma.$transaction(async (tx) => {
       await lockAlbumRow(tx, albumId);
       await tx.albumPhoto.deleteMany({
@@ -349,10 +383,11 @@ export class AlbumService {
    * 部分传入会与未传成员并列排序，直接拒绝）。写前锁专辑行，与并发添加互斥。
    */
   async reorderPhotos(
+    user: AuthUser,
     albumId: string,
     input: ReorderPhotosInput,
   ): Promise<void> {
-    await requireAlbum(this.prisma, albumId);
+    await requireAlbum(this.prisma, user, albumId);
 
     const uniqueIds = [...new Set(input.photoIds)];
     if (uniqueIds.length !== input.photoIds.length) {
@@ -402,6 +437,7 @@ export class AlbumService {
       where: { visibility: "PUBLIC" },
       orderBy: { publishedAt: "desc" },
       include: {
+        tenant: { select: { name: true } },
         coverPhoto: {
           include: { renditions: { where: { variant: "THUMB" as const } } },
         },
@@ -430,6 +466,7 @@ export class AlbumService {
         : album.members[0]
           ? this.thumbUrlOf(album.members[0].photo)
           : null,
+      author: publicAuthorOf(album.tenant.name),
     }));
   }
 
@@ -459,6 +496,7 @@ export class AlbumService {
 
   private publicMembersInclude() {
     return {
+      tenant: { select: { name: true } },
       members: {
         orderBy: { sortOrder: "asc" as const },
         include: {
@@ -479,6 +517,7 @@ export class AlbumService {
     title: string;
     description: string | null;
     publishedAt: Date | null;
+    tenant: { name: string };
     members: {
       sortOrder: number;
       photo: {
@@ -531,6 +570,7 @@ export class AlbumService {
       title: album.title,
       description: album.description,
       publishedAt: album.publishedAt?.toISOString() ?? null,
+      author: publicAuthorOf(album.tenant.name),
       photos,
     };
   }

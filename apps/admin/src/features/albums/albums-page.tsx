@@ -22,10 +22,13 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { AdminShell } from "@/lib/shell";
 
 export function AlbumsPage() {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === "super_admin";
   const [deleteTarget, setDeleteTarget] = useState<Album | null>(null);
 
   const form = useForm<CreateAlbumInput>({
@@ -150,6 +153,7 @@ export function AlbumsPage() {
               </div>
               <p className="pointer-events-none mt-2 text-sm text-neutral-500">
                 {album.photoCount} 张照片 · {album.publicId}
+                {isSuperAdmin && ` · 所有者 ${album.ownerUsername}`}
               </p>
             </li>
           ))}

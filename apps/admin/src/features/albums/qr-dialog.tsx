@@ -1,8 +1,9 @@
 import type { Album } from "@photo/shared";
-import { Copy, Download, ExternalLink } from "lucide-react";
+import { Copy, Download, ExternalLink, RefreshCw } from "lucide-react";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -122,11 +123,17 @@ export function QrDialog({
   album,
   open,
   onOpenChange,
+  onRotateShareToken,
+  rotating = false,
 }: {
   album: Album;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 轮换分享 token（旧分享链接立即失效）；缺省不显示轮换入口。 */
+  onRotateShareToken?: () => Promise<unknown> | void;
+  rotating?: boolean;
 }) {
+  const [confirmRotate, setConfirmRotate] = useState(false);
   const base = webBaseUrl();
   const publicUrl = `${base}/albums/${album.publicId}`;
   const shareUrl = `${base}/s/${album.shareToken}`;
@@ -156,6 +163,38 @@ export function QrDialog({
             url={shareUrl}
           />
         </div>
+        {onRotateShareToken && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-800 p-3 text-xs text-neutral-500">
+            <span>
+              轮换分享链接后，旧分享链接立即失效（公开链接不受影响）。
+            </span>
+            <Button
+              disabled={rotating}
+              onClick={() => setConfirmRotate(true)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <RefreshCw size={12} />
+              {rotating ? "轮换中…" : "轮换分享链接"}
+            </Button>
+          </div>
+        )}
+        {confirmRotate && (
+          <ConfirmDialog
+            danger
+            confirmText="轮换"
+            description="旧分享链接将立即失效，已分享出去的链接和二维码都会打不开；之后可重新复制或下载新的分享链接。"
+            onConfirm={async () => {
+              await onRotateShareToken?.();
+            }}
+            onOpenChange={(next) => {
+              if (!next) setConfirmRotate(false);
+            }}
+            open
+            title="轮换分享链接"
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

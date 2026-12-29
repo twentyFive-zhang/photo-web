@@ -1,17 +1,51 @@
 import type { PhotoDepth, PhotoParallax } from "@photo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { Cloud, FolderOpen, Settings, Star } from "lucide-react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import {
+  Cloud,
+  FolderOpen,
+  Images,
+  KeyRound,
+  LogOut,
+  Settings,
+  Star,
+  Ticket,
+  Users,
+} from "lucide-react";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { apiFetch } from "./api";
+import { useAuth } from "./auth";
 
-/** 后台页骨架：顶部导航（专辑 / 精选 / 网盘 / 站点设置）。 */
+/**
+ * 后台页骨架：顶部导航（按角色显示，ADR 0008）。
+ * 超管：专辑 / 照片库 / 精选 / 网盘 / 用户管理 / 站点设置 / 邀请码 / 修改密码；
+ * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前用户名 + 退出。
+ */
 export function AdminShell({ children }: { children: ReactNode }) {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const isSuperAdmin = user?.role === "super_admin";
+
+  async function handleLogout() {
+    try {
+      await logout();
+    } catch {
+      // 会话已失效也照常回登录页
+    }
+    queryClient.clear();
+    toast.success("已退出登录");
+    void navigate({ to: "/login" });
+  }
+
   return (
     <div className="min-h-screen">
       <header className="border-b border-neutral-800">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8 sm:py-4">
-          <nav className="flex gap-4 sm:gap-6">
+          <nav className="flex flex-wrap gap-4 sm:gap-6">
             <Link
               className="flex items-center gap-1.5 text-sm text-neutral-300 hover:text-white"
               to="/albums"
@@ -19,28 +53,77 @@ export function AdminShell({ children }: { children: ReactNode }) {
               <FolderOpen size={15} />
               专辑
             </Link>
+            {isSuperAdmin && (
+              <>
+                <Link
+                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
+                  to="/photos"
+                >
+                  <Images size={15} />
+                  照片库
+                </Link>
+                <Link
+                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
+                  to="/featured"
+                >
+                  <Star size={15} />
+                  精选
+                </Link>
+                <Link
+                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
+                  to="/netdisk"
+                >
+                  <Cloud size={15} />
+                  网盘
+                </Link>
+                <Link
+                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
+                  to="/users"
+                >
+                  <Users size={15} />
+                  用户管理
+                </Link>
+                <Link
+                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
+                  to="/settings"
+                >
+                  <Settings size={15} />
+                  站点设置
+                </Link>
+              </>
+            )}
             <Link
               className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-              to="/featured"
+              to="/invites"
             >
-              <Star size={15} />
-              精选
+              <Ticket size={15} />
+              邀请码
             </Link>
             <Link
               className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-              to="/netdisk"
+              to="/change-password"
             >
-              <Cloud size={15} />
-              网盘
-            </Link>
-            <Link
-              className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-              to="/settings"
-            >
-              <Settings size={15} />
-              站点设置
+              <KeyRound size={15} />
+              修改密码
             </Link>
           </nav>
+          <div className="flex items-center gap-2 text-sm text-neutral-400">
+            {user && (
+              <>
+                <span className="text-neutral-300">{user.username}</span>
+                {isSuperAdmin && <Badge variant="secondary">超管</Badge>}
+                <Button
+                  onClick={() => void handleLogout()}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <LogOut size={14} />
+                  退出
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       </header>
       {children}
@@ -54,6 +137,8 @@ export interface AlbumPhotoRow {
   publicId: string;
   title: string | null;
   caption: string | null;
+  tenantId: string;
+  ownerUsername: string;
   width: number;
   height: number;
   exif: Record<string, unknown> | null;

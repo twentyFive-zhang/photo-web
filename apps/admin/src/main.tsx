@@ -6,66 +6,173 @@ import {
   Navigate,
   Outlet,
   RouterProvider,
+  useLocation,
 } from "@tanstack/react-router";
-import { StrictMode } from "react";
+import { type ReactNode, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Toaster } from "sonner";
 import { AlbumDetailPage } from "./features/albums/album-detail-page";
 import { AlbumsPage } from "./features/albums/albums-page";
+import { ChangePasswordPage } from "./features/auth/change-password-page";
+import { LoginPage } from "./features/auth/login-page";
 import { FeaturedPage } from "./features/featured/featured-page";
+import { InvitesPage } from "./features/invites/invites-page";
 import { NetdiskPage } from "./features/netdisk/netdisk-page";
+import { PhotosPage } from "./features/photos/photos-page";
 import { SettingsPage } from "./features/settings/settings-page";
+import { UsersPage } from "./features/users/users-page";
+import { AuthProvider, useAuth } from "./lib/auth";
 import "./index.css";
 
 const queryClient = new QueryClient();
 
+/** 登录守卫（ADR 0008）：未登录 → /login；首次登录强制改密前只允许 /change-password。 */
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, isLoading } = useAuth();
+  const location = useLocation();
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-neutral-400">
+        加载中…
+      </div>
+    );
+  }
+  if (!user) {
+    return <Navigate replace to="/login" />;
+  }
+  if (user.mustChangePassword && location.pathname !== "/change-password") {
+    return <Navigate replace to="/change-password" />;
+  }
+  return <>{children}</>;
+}
+
+/** 超管专属路由守卫：普通租户一律回专辑页。 */
+function RequireSuperAdmin({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  if (user?.role !== "super_admin") {
+    return <Navigate replace to="/albums" />;
+  }
+  return <>{children}</>;
+}
+
 const rootRoute = createRootRoute({
-  component: () => <Outlet />,
+  component: () => (
+    <AuthProvider>
+      <Outlet />
+    </AuthProvider>
+  ),
+  notFoundComponent: () => <Navigate replace to="/albums" />,
 });
 
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: () => <Navigate to="/albums" />,
+  component: () => <Navigate replace to="/albums" />,
+});
+
+const loginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/login",
+  component: LoginPage,
+});
+
+const authedLayout = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "authed",
+  component: () => (
+    <RequireAuth>
+      <Outlet />
+    </RequireAuth>
+  ),
+});
+
+const changePasswordRoute = createRoute({
+  getParentRoute: () => authedLayout,
+  path: "/change-password",
+  component: ChangePasswordPage,
 });
 
 const albumsRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => authedLayout,
   path: "/albums",
   component: AlbumsPage,
 });
 
 const albumDetailRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => authedLayout,
   path: "/albums/$albumId",
   component: AlbumDetailPage,
 });
 
+const invitesRoute = createRoute({
+  getParentRoute: () => authedLayout,
+  path: "/invites",
+  component: InvitesPage,
+});
+
+const superLayout = createRoute({
+  getParentRoute: () => authedLayout,
+  id: "super",
+  component: () => (
+    <RequireSuperAdmin>
+      <Outlet />
+    </RequireSuperAdmin>
+  ),
+});
+
+const photosRoute = createRoute({
+  getParentRoute: () => superLayout,
+  path: "/photos",
+  component: PhotosPage,
+  validateSearch: (search: Record<string, unknown>): { tenantId?: string } => ({
+    tenantId:
+      typeof search.tenantId === "string" && search.tenantId
+        ? search.tenantId
+        : undefined,
+  }),
+});
+
+const usersRoute = createRoute({
+  getParentRoute: () => superLayout,
+  path: "/users",
+  component: UsersPage,
+});
+
 const featuredRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => superLayout,
   path: "/featured",
   component: FeaturedPage,
 });
 
 const netdiskRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => superLayout,
   path: "/netdisk",
   component: NetdiskPage,
 });
 
 const settingsRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => superLayout,
   path: "/settings",
   component: SettingsPage,
 });
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
-  albumsRoute,
-  albumDetailRoute,
-  featuredRoute,
-  netdiskRoute,
-  settingsRoute,
+  loginRoute,
+  authedLayout.addChildren([
+    changePasswordRoute,
+    albumsRoute,
+    albumDetailRoute,
+    invitesRoute,
+    superLayout.addChildren([
+      photosRoute,
+      usersRoute,
+      featuredRoute,
+      netdiskRoute,
+      settingsRoute,
+    ]),
+  ]),
 ]);
 
 const router = createRouter({

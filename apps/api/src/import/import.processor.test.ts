@@ -27,6 +27,9 @@ function makeProcessor(options: {
   const itemUpdates: ItemUpdate[] = [];
 
   const prisma = {
+    tenant: {
+      findUnique: async () => ({ id: "tenant-main" }),
+    },
     importJob: {
       findUnique: async () => ({
         id: "job-1",
@@ -61,7 +64,11 @@ function makeProcessor(options: {
     },
   };
   const albumService = {
-    addPhotos: async (albumId: string, input: { photoIds: string[] }) => {
+    addPhotos: async (
+      _user: unknown,
+      albumId: string,
+      input: { photoIds: string[] },
+    ) => {
       if (options.addPhotosError) throw options.addPhotosError;
       addPhotosCalls.push({ albumId, photoIds: input.photoIds });
     },

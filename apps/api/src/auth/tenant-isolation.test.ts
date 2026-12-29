@@ -1,0 +1,555 @@
+import "reflect-metadata";
+import { describe, expect, test } from "bun:test";
+import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { AlbumService } from "../album/album.service.js";
+import { FeaturedService } from "../featured/featured.service.js";
+import { PhotoService } from "../photo/photo.service.js";
+import type { PrismaService } from "../prisma/prisma.service.js";
+import type { StorageService } from "../storage/storage.service.js";
+import { TagService } from "../tag/tag.service.js";
+import type { RequestUser } from "./current-user.js";
+import { InviteService } from "./invite.service.js";
+
+/**
+ * ADR 0008 跨租户隔离（服务层）：
+ * 普通用户查询强制带 tenantId、跨租户按不存在（404）处理；
+ * 超管全局视图且可按 tenantId 过滤但租户归属不变量不变（同租户加专辑、精选仅主租户、标签按租户隔离）。
+ * 公开接口不按租户过滤并输出 author（主租户为 null）。
+ */
+
+const ALICE: RequestUser = {
+  id: "user-alice",
+  username: "alice",
+  role: "user",
+  mustChangePassword: false,
+  tenantId: "t-alice",
+  tenantName: "alice",
+  sessionId: "sid-alice",
+};
+
+const SUPER: RequestUser = {
+  id: "user-admin",
+  username: "admin",
+  role: "super_admin",
+  mustChangePassword: false,
+  tenantId: "t-main",
+  tenantName: "admin",
+  sessionId: "sid-admin",
+};
+
+const storage = {
+  publicUrl: (key: string) => `/media/${key}`,
+  put: async () => undefined,
+  get: async () => Buffer.from(""),
+  deleteMany: async () => undefined,
+  deleteIfExists: async () => undefined,
+} as unknown as StorageService;
+
+function albumRow(tenantId: string, tenantName: string) {
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  return {
+    id: `album-${tenantId}`,
+    publicId: `pub-${tenantId}`,
+    shareToken: `share-${tenantId}`,
+    title: `专辑 ${tenantName}`,
+    description: null,
+    coverPhotoId: null,
+    visibility: "PUBLIC" as const,
+    publishedAt: now,
+    tenantId,
+    tenant: { name: tenantName },
+    coverPhoto: null,
+    members: [],
+    _count: { members: 0 },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function photoRow(tenantId: string, tenantName: string, id = "photo-1") {
+  const now = new Date("2026-01-01T00:00:00.000Z");
+  return {
+    id,
+    publicId: `pub-${id}`,
+    title: null,
+    caption: null,
+    originalKey: `photos/pub-${id}/original.jpg`,
+    sha256: "abc",
+    tenantId,
+    tenant: { name: tenantName },
+    width: 10,
+    height: 10,
+    exif: null,
+    parallax: null,
+    renditions: [],
+    depth: null,
+    tags: [],
+    memberships: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+describe("相册跨租户隔离（AlbumService）", () => {
+  test("列表：普通用户 where 带 tenantId；超管不加租户条件", async () => {
+    const calls: unknown[] = [];
+    const prisma = {
+      album: {
+        findMany: async (args: unknown) => {
+          calls.push(args);
+          return [];
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    await service.list(ALICE);
+    await service.list(SUPER);
+
+    expect((calls[0] as { where: unknown }).where).toEqual({
+      tenantId: "t-alice",
+    });
+    expect((calls[1] as { where: unknown }).where).toEqual({});
+  });
+
+  test("详情：普通用户仅本租户（跨租户 404）；超管可按 id 取任意租户", async () => {
+    const whereSeen: unknown[] = [];
+    const albums = [albumRow("t-alice", "alice"), albumRow("t-bob", "bob")];
+    const prisma = {
+      album: {
+        findFirst: async (args: {
+          where: { id: string; tenantId?: string };
+        }) => {
+          whereSeen.push(args.where);
+          return (
+            albums.find(
+              (album) =>
+                album.id === args.where.id &&
+                (args.where.tenantId === undefined ||
+                  album.tenantId === args.where.tenantId),
+            ) ?? null
+          );
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    expect((await service.get(ALICE, "album-t-alice")).tenantId).toBe(
+      "t-alice",
+    );
+    await expect(service.get(ALICE, "album-t-bob")).rejects.toThrow(
+      NotFoundException,
+    );
+    await expect(service.get(ALICE, "album-t-bob")).rejects.toThrow(
+      "专辑不存在",
+    );
+    expect((await service.get(SUPER, "album-t-bob")).ownerUsername).toBe("bob");
+    expect(whereSeen[1]).toEqual({ id: "album-t-bob", tenantId: "t-alice" });
+    expect(whereSeen[3]).toEqual({ id: "album-t-bob" });
+  });
+
+  test("加入照片：跨租户照片（即使超管操作）一律拒绝 400", async () => {
+    let transactionCalled = false;
+    const prisma = {
+      album: {
+        findFirst: async () => ({
+          id: "album-t-alice",
+          tenantId: "t-alice",
+          publishedAt: null,
+        }),
+      },
+      photo: {
+        findMany: async () => [{ id: "p-bob", tenantId: "t-bob" }],
+      },
+      $transaction: async () => {
+        transactionCalled = true;
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    await expect(
+      service.addPhotos(SUPER, "album-t-alice", { photoIds: ["p-bob"] }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.addPhotos(SUPER, "album-t-alice", { photoIds: ["p-bob"] }),
+    ).rejects.toThrow("照片只能加入同租户专辑");
+    expect(transactionCalled).toBe(false);
+  });
+
+  test("公开接口：不按租户过滤，输出 author（主租户 admin → null，租户 → 用户名）", async () => {
+    const listWhere: unknown[] = [];
+    const prisma = {
+      album: {
+        findMany: async (args: { where: unknown }) => {
+          listWhere.push(args.where);
+          return [albumRow("t-main", "admin"), albumRow("t-alice", "alice")];
+        },
+        findUnique: async () => ({
+          publicId: "pub-t-alice",
+          title: "公开专辑",
+          description: null,
+          publishedAt: new Date("2026-01-01T00:00:00.000Z"),
+          tenant: { name: "alice" },
+          members: [],
+        }),
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    const list = await service.listPublic();
+    expect(listWhere[0]).toEqual({ visibility: "PUBLIC" });
+    expect(list.map((item) => item.author)).toEqual([null, "alice"]);
+
+    const detail = await service.getPublic("pub-t-alice");
+    expect(detail.author).toBe("alice");
+
+    const byShare = await service.getPublicByShareToken("share-t-alice");
+    expect(byShare.author).toBe("alice");
+  });
+});
+
+describe("照片跨租户隔离（PhotoService）", () => {
+  function makeService(prisma: unknown) {
+    const processing = {
+      assertBufferSupported: async () => undefined,
+      readOriginal: async () => ({ ext: "jpg", width: 10, height: 10 }),
+      generateRenditions: async () => [
+        {
+          variant: "THUMB",
+          width: 5,
+          height: 5,
+          bytes: 1,
+          buffer: Buffer.from("t"),
+        },
+        {
+          variant: "DISPLAY",
+          width: 10,
+          height: 10,
+          bytes: 2,
+          buffer: Buffer.from("d"),
+        },
+      ],
+      extractExif: async () => null,
+      assertUploadable: () => undefined,
+    };
+    const netdisk = {
+      enqueuePush: async () => undefined,
+      removeQueuedPushJobs: async () => undefined,
+    };
+    const parallax = {
+      enqueue: async () => undefined,
+      removeQueuedJobs: async () => undefined,
+    };
+    return new PhotoService(
+      prisma as PrismaService,
+      storage,
+      processing as never,
+      netdisk as never,
+      {} as never,
+      parallax as never,
+    );
+  }
+
+  test("列表：普通用户限本租户；超管全局或按 tenantId 过滤", async () => {
+    const calls: { where: unknown }[] = [];
+    const prisma = {
+      photo: {
+        findMany: async (args: { where: unknown }) => {
+          calls.push(args);
+          return [];
+        },
+      },
+    };
+    const service = makeService(prisma);
+
+    await service.list(ALICE);
+    await service.list(SUPER);
+    await service.list(SUPER, "t-bob");
+    await service.list(ALICE, "t-bob");
+
+    expect(calls[0].where).toEqual({ tenantId: "t-alice" });
+    expect(calls[1].where).toEqual({});
+    expect(calls[2].where).toEqual({ tenantId: "t-bob" });
+    // 普通用户传 tenantId 也覆盖不了自己的租户约束（WHERE 同键合并为自己租户）
+    expect(calls[3].where).toEqual({ tenantId: "t-alice" });
+  });
+
+  test("详情/更新/删除：跨租户按不存在 404", async () => {
+    const whereSeen: unknown[] = [];
+    const prisma = {
+      photo: {
+        findFirst: async (args: {
+          where: { id: string; tenantId?: string };
+          include?: unknown;
+        }) => {
+          whereSeen.push(args.where);
+          if (args.where.tenantId && args.where.tenantId !== "t-alice") {
+            return null;
+          }
+          if (args.where.id === "p-bob" && args.where.tenantId === "t-alice") {
+            return null;
+          }
+          return photoRow("t-alice", "alice");
+        },
+      },
+    };
+    const service = makeService(prisma);
+
+    expect((await service.get(ALICE, "p-alice")).tenantId).toBe("t-alice");
+    await expect(service.get(ALICE, "p-bob")).rejects.toThrow("照片不存在");
+    await expect(
+      service.update(ALICE, "p-bob", { title: "x" }),
+    ).rejects.toThrow(NotFoundException);
+    await expect(service.remove(ALICE, "p-bob")).rejects.toThrow("照片不存在");
+
+    // 超管取任意租户照片：where 只有 id
+    const superPhoto = await service.get(SUPER, "p-bob");
+    expect(superPhoto.ownerUsername).toBe("alice");
+    expect(whereSeen[4]).toEqual({ id: "p-bob" });
+  });
+
+  test("批量删除：只作用于当前用户可见范围（普通用户 WHERE 带 tenantId）", async () => {
+    const findWhere: unknown[] = [];
+    const deleteWhere: unknown[] = [];
+    const prisma = {
+      photo: {
+        findMany: async (args: { where: unknown }) => {
+          findWhere.push(args.where);
+          return [];
+        },
+        deleteMany: async (args: { where: unknown }) => {
+          deleteWhere.push(args.where);
+          return { count: 0 };
+        },
+      },
+    };
+    const service = makeService(prisma);
+
+    await service.batchDelete(ALICE, ["p-alice", "p-bob"]);
+    await service.batchDelete(SUPER, ["p-bob"]);
+
+    expect(findWhere[0]).toEqual({
+      id: { in: ["p-alice", "p-bob"] },
+      tenantId: "t-alice",
+    });
+    expect(findWhere[1]).toEqual({ id: { in: ["p-bob"] } });
+    expect(deleteWhere).toEqual([{ id: { in: [] } }, { id: { in: [] } }]);
+  });
+
+  test("打标签：跨租户 404；标签 upsert 用 (tenantId, name) 复合键且按照片所属租户", async () => {
+    const upsertWhere: unknown[] = [];
+    const upsertCreate: unknown[] = [];
+    const prisma = {
+      photo: {
+        findFirst: async (args: {
+          where: { id: string; tenantId?: string };
+        }) => {
+          if (args.where.id === "p-bob") {
+            return null;
+          }
+          return { id: "p-alice", tenantId: "t-alice" };
+        },
+        findUnique: async () => photoRow("t-alice", "alice", "p-alice"),
+      },
+      $transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
+        fn({
+          tag: {
+            upsert: async (args: { where: unknown; create: unknown }) => {
+              upsertWhere.push(args.where);
+              upsertCreate.push(args.create);
+              return { id: "tag-1", name: "travel" };
+            },
+          },
+          photoTag: {
+            deleteMany: async () => ({ count: 0 }),
+            upsert: async () => ({}),
+          },
+        }),
+    };
+    const service = makeService(prisma);
+
+    await expect(
+      service.setTags(ALICE, "p-bob", { names: ["travel"] }),
+    ).rejects.toThrow("照片不存在");
+
+    const updated = await service.setTags(ALICE, "p-alice", {
+      names: [" Travel "],
+    });
+    expect(updated.tenantId).toBe("t-alice");
+    expect(upsertWhere).toEqual([
+      { tenantId_name: { tenantId: "t-alice", name: "travel" } },
+    ]);
+    expect(upsertCreate).toEqual([{ name: "travel", tenantId: "t-alice" }]);
+  });
+
+  test("去重键为 (tenantId, sha256)，创建记录写入租户 id", async () => {
+    const duplicateKeySeen: unknown[] = [];
+    let createdData: Record<string, unknown> | null = null;
+    const buffer = Buffer.from("same-image");
+    const prisma = {
+      photo: {
+        findUnique: async (args: {
+          where: { tenantId_sha256?: { tenantId: string; sha256: string } };
+        }) => {
+          if (args.where.tenantId_sha256) {
+            duplicateKeySeen.push(args.where.tenantId_sha256);
+            return null;
+          }
+          return photoRow("t-alice", "alice", "new-photo");
+        },
+        create: async (args: { data: Record<string, unknown> }) => {
+          createdData = args.data;
+          return { id: "new-photo" };
+        },
+      },
+      $transaction: async <T>(fn: (tx: unknown) => Promise<T>) =>
+        fn({ photo: { create: prisma.photo.create } }),
+    };
+    const service = makeService(prisma);
+
+    const created = await service.createPhotoFromBuffer(buffer, {
+      stageOriginal: true,
+      tenantId: "t-alice",
+    });
+    expect(duplicateKeySeen).toHaveLength(1);
+    expect((duplicateKeySeen[0] as { tenantId: string }).tenantId).toBe(
+      "t-alice",
+    );
+    expect(createdData).not.toBeNull();
+    expect((createdData as unknown as { tenantId: string }).tenantId).toBe(
+      "t-alice",
+    );
+    expect(created.tenantId).toBe("t-alice");
+    expect(created.ownerUsername).toBe("alice");
+  });
+
+  test("同租户重复内容抛 409", async () => {
+    const prisma = {
+      photo: {
+        findUnique: async () => ({ id: "existing" }),
+      },
+    };
+    const service = makeService(prisma);
+    await expect(
+      service.createPhotoFromBuffer(Buffer.from("dup"), {
+        tenantId: "t-alice",
+      }),
+    ).rejects.toThrow("相同内容的照片已存在");
+  });
+});
+
+describe("标签跨租户隔离（TagService）", () => {
+  test("列表：普通用户带 tenantId；超管全局", async () => {
+    const wheres: unknown[] = [];
+    const prisma = {
+      tag: {
+        findMany: async (args: { where: unknown }) => {
+          wheres.push(args.where);
+          return [{ id: "tag-1", name: "travel", _count: { photos: 2 } }];
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new TagService(prisma);
+
+    const aliceTags = await service.list(ALICE);
+    await service.list(SUPER);
+    expect(aliceTags).toEqual([{ id: "tag-1", name: "travel", photoCount: 2 }]);
+    expect(wheres[0]).toEqual({ tenantId: "t-alice" });
+    expect(wheres[1]).toEqual({});
+  });
+
+  test("删除：普通用户只能删本租户标签（跨租户 count=0 → 404）；超管可删任意", async () => {
+    const deleteWheres: unknown[] = [];
+    const prisma = {
+      tag: {
+        deleteMany: async (args: {
+          where: { id: string; tenantId?: string };
+        }) => {
+          deleteWheres.push(args.where);
+          const allowed =
+            args.where.tenantId === undefined ||
+            args.where.tenantId === "t-alice";
+          return { count: allowed ? 1 : 0 };
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new TagService(prisma);
+
+    await service.remove(ALICE, "tag-alice");
+    await service.remove(SUPER, "tag-bob");
+
+    expect(deleteWheres).toEqual([
+      { id: "tag-alice", tenantId: "t-alice" },
+      { id: "tag-bob" },
+    ]);
+
+    // 模拟跨租户：标签属于 t-bob，普通用户 alice 删 → count 0 → 404
+    const crossPrisma = {
+      tag: {
+        deleteMany: async () => ({ count: 0 }),
+      },
+    } as unknown as PrismaService;
+    const crossService = new TagService(crossPrisma);
+    await expect(crossService.remove(ALICE, "tag-bob")).rejects.toThrow(
+      NotFoundException,
+    );
+    await expect(crossService.remove(ALICE, "tag-bob")).rejects.toThrow(
+      "标签不存在",
+    );
+  });
+});
+
+describe("邀请码租户隔离（InviteService）", () => {
+  test("列表：普通用户仅看自己创建的；超管看全部", async () => {
+    const wheres: unknown[] = [];
+    const prisma = {
+      inviteCode: {
+        findMany: async (args: { where: unknown }) => {
+          wheres.push(args.where);
+          return [];
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new InviteService(prisma);
+
+    await service.list(ALICE);
+    await service.list(SUPER);
+    expect(wheres[0]).toEqual({ createdById: "user-alice" });
+    expect(wheres[1]).toEqual({});
+  });
+});
+
+describe("精选仅主租户照片（FeaturedService）", () => {
+  test("非主租户照片入精选 → 400；主租户照片通过", async () => {
+    const prisma = {
+      tenant: {
+        findUnique: async () => ({ id: "t-main", name: "admin" }),
+      },
+      photo: {
+        findMany: async (args: { where: { id: { in: string[] } } }) =>
+          args.where.id.in.map((id) =>
+            id === "p-main"
+              ? { id, tenantId: "t-main" }
+              : { id, tenantId: "t-bob" },
+          ),
+      },
+      featuredPhoto: {
+        deleteMany: async () => ({ count: 0 }),
+        create: async () => ({}),
+        findMany: async () => [],
+      },
+      $transaction: async (ops: Promise<unknown>[]) => Promise.all(ops),
+    } as unknown as PrismaService;
+    const service = new FeaturedService(prisma, storage);
+
+    await expect(service.set({ photoIds: ["p-bob"] })).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(service.set({ photoIds: ["p-bob"] })).rejects.toThrow(
+      "精选只能选择主租户的照片",
+    );
+
+    expect(await service.set({ photoIds: ["p-main"] })).toEqual([]);
+    expect(await service.set({ photoIds: [] })).toEqual([]);
+  });
+});

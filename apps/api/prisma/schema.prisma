@@ -53,6 +53,61 @@ enum DepthStatus {
   FAILED
 }
 
+// 账户角色（ADR 0008）：super_admin 超管，user 普通租户
+enum UserRole {
+  super_admin
+  user
+}
+
+/// 租户（ADR 0008）：每个注册用户 = 一个独立租户（1:1，租户名 = 用户名）。
+/// 删除租户后行保留并写 deletedAt 占位——用户名永久占用不可复用；数据已硬删。
+model Tenant {
+  id        String    @id @default(cuid())
+  name      String    @unique
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  users  User[]
+  photos Photo[]
+  albums Album[]
+  tags   Tag[]
+}
+
+/// 后台账号（ADR 0008）：username 统一小写、全局唯一；passwordHash 为 scrypt。
+model User {
+  id                 String   @id @default(cuid())
+  username           String   @unique
+  passwordHash       String
+  role               UserRole @default(user)
+  mustChangePassword Boolean  @default(false)
+  disabled           Boolean  @default(false)
+  tenantId           String
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant          Tenant       @relation(fields: [tenantId], references: [id])
+  createdInvites  InviteCode[] @relation("InviteCreator")
+  usedInvites     InviteCode[] @relation("InviteUser")
+}
+
+/// 注册邀请码（ADR 0008）：8 位大写字母数字、一次性、7 天过期、可撤销。
+model InviteCode {
+  id          String    @id @default(cuid())
+  code        String    @unique
+  createdById String
+  usedById    String?
+  usedAt      DateTime?
+  revokedAt   DateTime?
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+
+  createdBy User  @relation("InviteCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  usedBy    User? @relation("InviteUser", fields: [usedById], references: [id], onDelete: SetNull)
+
+  @@index([createdById])
+}
+
 model Album {
   id           String     @id @default(cuid())
   publicId     String     @unique
@@ -62,9 +117,12 @@ model Album {
   coverPhotoId String?    @unique
   visibility   Visibility @default(UNLISTED)
   publishedAt  DateTime?
+  // 归属租户（ADR 0008：专辑归创建者租户，创建后不变）
+  tenantId     String
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
+  tenant     Tenant       @relation(fields: [tenantId], references: [id])
   coverPhoto Photo?       @relation("AlbumCover", fields: [coverPhotoId], references: [id], onDelete: SetNull)
   // 成员关系（ADR 0006）：专辑由显式成员组成，与网盘目录无关
   members    AlbumPhoto[]
@@ -72,6 +130,7 @@ model Album {
   importJobs ImportJob[]
 
   @@index([visibility, publishedAt])
+  @@index([tenantId])
 }
 
 /// 成员关系（ADR 0006）：照片与专辑多对多，sortOrder 持有专辑内顺序。
@@ -96,7 +155,10 @@ model Photo {
   title       String?
   caption     String?
   originalKey String   @unique
-  sha256      String   @unique
+  // 同租户内按内容 sha256 去重（ADR 0008：复合唯一，不同租户可各存同图）
+  sha256      String
+  // 归属租户（ADR 0008：照片归属租户创建后不可变）
+  tenantId    String
   width       Int
   height      Int
   exif        Json?
@@ -110,6 +172,7 @@ model Photo {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  tenant        Tenant           @relation(fields: [tenantId], references: [id])
   coverOfAlbum  Album?           @relation("AlbumCover")
   memberships   AlbumPhoto[]
   renditions    PhotoRendition[]
@@ -118,6 +181,9 @@ model Photo {
   importItems   ImportItem[]
   pushFailure   NetdiskPushFailure?
   depth         PhotoDepth?
+
+  @@unique([tenantId, sha256])
+  @@index([tenantId])
 }
 
 /// 深度图预计算记录（img-auto-parallax 方案 E M1，JIANGLIUER-528）：
@@ -158,9 +224,16 @@ model PhotoRendition {
 }
 
 model Tag {
-  id     String     @id @default(cuid())
-  name   String     @unique
-  photos PhotoTag[]
+  id       String     @id @default(cuid())
+  name     String
+  // 标签按租户隔离（ADR 0008：同名标签在不同租户各自独立）
+  tenantId String
+  photos   PhotoTag[]
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
 }
 
 model PhotoTag {

@@ -6,7 +6,7 @@ import {
   type OnApplicationBootstrap,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import type { PhotoDepth } from "@photo/shared";
+import type { AuthUser, PhotoDepth } from "@photo/shared";
 import type { DepthStatus } from "@prisma/client";
 import type { Queue } from "bullmq";
 import { isMissingRecordError } from "../common/prisma-errors.js";
@@ -175,10 +175,13 @@ export class ParallaxService implements OnApplicationBootstrap {
     return toPhotoDepth(depth);
   }
 
-  /** 强制重算单张照片深度图（管理端 rebuild-depth）：照片不存在抛 404。 */
-  async rebuildDepth(photoId: string): Promise<PhotoDepth> {
-    const photo = await this.prisma.photo.findUnique({
-      where: { id: photoId },
+  /** 强制重算单张照片深度图（管理端 rebuild-depth）：照片不存在/不可见抛 404。 */
+  async rebuildDepth(user: AuthUser, photoId: string): Promise<PhotoDepth> {
+    const photo = await this.prisma.photo.findFirst({
+      where: {
+        id: photoId,
+        ...(user.role === "super_admin" ? {} : { tenantId: user.tenantId }),
+      },
       select: { id: true },
     });
     if (!photo) {

@@ -24,6 +24,10 @@ export const albumSchema = z.object({
   visibility: visibilitySchema,
   publishedAt: z.string().nullable(),
   photoCount: z.number().int(),
+  /** 归属租户（ADR 0008：专辑归创建者租户，创建后不变）。 */
+  tenantId: z.string(),
+  /** 归属租户名（= 所有者用户名；超管视图展示所有者标识用）。 */
+  ownerUsername: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

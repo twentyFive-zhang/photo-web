@@ -1,10 +1,13 @@
 import { Body, Controller, Delete, Get, Param, Put } from "@nestjs/common";
 import type { FeaturedItem, SetFeaturedInput } from "@photo/shared";
 import { setFeaturedInputSchema } from "@photo/shared";
+import { SuperAdmin } from "../auth/current-user.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { FeaturedService } from "./featured.service.js";
 
+/** 精选管理仅超管（ADR 0008：租户导航隐藏精选，后端角色拦截）。 */
+@SuperAdmin()
 @Controller("admin/featured")
 export class FeaturedController {
   constructor(private readonly featuredService: FeaturedService) {}

@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { Album, ResolvedPhotoParallax } from "@photo/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
   ChevronDown,
@@ -39,6 +39,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, mediaUrl } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import {
   AdminShell,
   type AlbumPhotoRow,
@@ -62,7 +63,7 @@ function thumbUrl(photo: AlbumPhotoRow): string | null {
 }
 
 export function AlbumDetailPage() {
-  const { albumId } = useParams({ from: "/albums/$albumId" });
+  const { albumId } = useParams({ from: "/authed/albums/$albumId" });
 
   return (
     <AdminShell>
@@ -73,6 +74,9 @@ export function AlbumDetailPage() {
 
 function AlbumDetail({ albumId }: { albumId: string }) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === "super_admin";
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -222,6 +226,20 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     onError: fail,
   });
 
+  /** 轮换分享 token：旧分享链接立即失效（公开链接不受影响）。 */
+  const rotateShareTokenMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<Album>(`/admin/albums/${albumId}/share-token`, {
+        method: "POST",
+      }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["album", albumId], updated);
+      toast.success("分享链接已轮换，旧链接已失效");
+      invalidate();
+    },
+    onError: fail,
+  });
+
   const addFeaturedMutation = useMutation({
     mutationFn: (photoId: string) =>
       apiFetch("/admin/featured", {
@@ -364,6 +382,15 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               {album.visibility === "PUBLIC" ? "公开" : "仅链接"} ·{" "}
               {album.photoCount} 张照片 · 封面：
               {album.coverPhotoId ? "手动设置" : "第一张"}
+              {isSuperAdmin && (
+                <>
+                  {" "}
+                  · 所有者：
+                  <span className="text-neutral-300">
+                    {album.ownerUsername}
+                  </span>
+                </>
+              )}
             </p>
           )}
         </div>
@@ -478,11 +505,18 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       {error && <p className="text-sm text-red-400">{error}</p>}
 
       {album && (
-        <QrDialog album={album} onOpenChange={setShowQr} open={showQr} />
+        <QrDialog
+          album={album}
+          onOpenChange={setShowQr}
+          onRotateShareToken={() => rotateShareTokenMutation.mutateAsync()}
+          open={showQr}
+          rotating={rotateShareTokenMutation.isPending}
+        />
       )}
 
       <AlbumAddPhotosDialog
         albumId={albumId}
+        albumTenantId={album?.tenantId ?? user?.tenantId ?? ""}
         memberIds={memberIds}
         onChanged={invalidate}
         onOpenChange={setShowPicker}
@@ -556,7 +590,11 @@ function AlbumDetail({ albumId }: { albumId: string }) {
           }
           depthStatus={parallaxPhoto.depth?.status ?? null}
           onClose={() => setParallax(null)}
-          onRebuildDepth={() => rebuildDepthMutation.mutate(parallaxPhoto.id)}
+          onRebuildDepth={
+            isSuperAdmin
+              ? () => rebuildDepthMutation.mutate(parallaxPhoto.id)
+              : undefined
+          }
           onSaveParams={(params) =>
             saveParallaxMutation.mutate({
               photoId: parallaxPhoto.id,
@@ -641,6 +679,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 </Badge>
               )}
 
+              {isSuperAdmin && !isCover && (
+                <Badge className="absolute top-2 right-2" variant="secondary">
+                  {photo.ownerUsername}
+                </Badge>
+              )}
+
               {/* 操作按钮：手机无常显 hover，小屏直接展示 */}
               <div className="absolute inset-x-0 bottom-0 flex flex-wrap gap-1 bg-black/70 p-2 sm:hidden sm:group-hover:flex">
                 <Button
@@ -698,28 +742,32 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 >
                   <Crown size={12} />
                 </Button>
-                <Button
-                  aria-label="入精选"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
-                  disabled={featuredIds.has(photo.id)}
-                  onClick={() => addFeaturedMutation.mutate(photo.id)}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  <Star size={12} />
-                </Button>
-                <Button
-                  aria-label="从网盘重建变体"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
-                  disabled={rebuildMutation.isPending}
-                  onClick={() => rebuildMutation.mutate(photo.id)}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  <RefreshCcw size={12} />
-                </Button>
+                {isSuperAdmin && photo.tenantId === user?.tenantId && (
+                  <Button
+                    aria-label="入精选"
+                    className="rounded border border-neutral-600 px-1.5 py-0.5"
+                    disabled={featuredIds.has(photo.id)}
+                    onClick={() => addFeaturedMutation.mutate(photo.id)}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <Star size={12} />
+                  </Button>
+                )}
+                {isSuperAdmin && (
+                  <Button
+                    aria-label="从网盘重建变体"
+                    className="rounded border border-neutral-600 px-1.5 py-0.5"
+                    disabled={rebuildMutation.isPending}
+                    onClick={() => rebuildMutation.mutate(photo.id)}
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <RefreshCcw size={12} />
+                  </Button>
+                )}
                 <Button
                   aria-label="移出专辑"
                   className="rounded border border-neutral-600 px-1.5 py-0.5"

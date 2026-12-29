@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import type { Tag } from "@photo/shared";
+import type { AuthUser, Tag } from "@photo/shared";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 
@@ -7,9 +7,10 @@ import { PrismaService } from "../prisma/prisma.service.js";
 export class TagService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** 全部标签，按照片数降序。 */
-  async list(): Promise<Tag[]> {
+  /** 标签列表，按照片数降序；普通用户仅本租户标签，超管全部（ADR 0008）。 */
+  async list(user: AuthUser): Promise<Tag[]> {
     const tags = await this.prisma.tag.findMany({
+      where: user.role === "super_admin" ? {} : { tenantId: user.tenantId },
       orderBy: { photos: { _count: "desc" } },
       include: { _count: { select: { photos: true } } },
     });
@@ -20,9 +21,15 @@ export class TagService {
     }));
   }
 
-  async remove(id: string): Promise<void> {
-    await this.prisma.tag.delete({ where: { id } }).catch(() => {
-      throw new NotFoundException("标签不存在");
+  async remove(user: AuthUser, id: string): Promise<void> {
+    const result = await this.prisma.tag.deleteMany({
+      where: {
+        id,
+        ...(user.role === "super_admin" ? {} : { tenantId: user.tenantId }),
+      },
     });
+    if (result.count === 0) {
+      throw new NotFoundException("标签不存在");
+    }
   }
 }
