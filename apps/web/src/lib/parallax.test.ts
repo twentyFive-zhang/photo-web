@@ -14,11 +14,35 @@ describe("effectiveParallaxLayer", () => {
       expect(effectiveParallaxLayer(layer, "static")).toBe("image");
       expect(effectiveParallaxLayer(layer, null)).toBe("image");
       expect(effectiveParallaxLayer(layer, undefined)).toBe("image");
+      expect(effectiveParallaxLayer(layer, "webgpu", true)).toBe("image");
     }
     expect(effectiveParallaxLayer("image", "webgpu")).toBe("image");
     expect(effectiveParallaxLayer("image", "static")).toBe("image");
     expect(effectiveParallaxLayer(null, "webgpu")).toBe("image");
     expect(effectiveParallaxLayer(undefined, "webgpu")).toBe("image");
+  });
+
+  test("loading/static/disabled 等非就绪状态均回退 image", () => {
+    for (const state of [
+      "loading",
+      "static",
+      "error",
+      "unsupported",
+      undefined,
+    ]) {
+      expect(
+        effectiveParallaxLayer(
+          "foreground",
+          parallaxActiveRenderer(state, "webgpu"),
+        ),
+      ).toBe("image");
+    }
+    expect(
+      effectiveParallaxLayer(
+        "foreground",
+        parallaxActiveRenderer("ready", "webgpu", true),
+      ),
+    ).toBe("image");
   });
 });
 
@@ -28,8 +52,10 @@ describe("parallaxActiveRenderer", () => {
     expect(parallaxActiveRenderer("ready", "webgl")).toBe("webgl");
     expect(parallaxActiveRenderer("ready", "static")).toBe("static");
     expect(parallaxActiveRenderer("loading", "webgpu")).toBe("static");
+    expect(parallaxActiveRenderer("static", "webgpu")).toBe("static");
     expect(parallaxActiveRenderer("unsupported", "webgpu")).toBe("static");
     expect(parallaxActiveRenderer("error", "webgpu")).toBe("static");
+    expect(parallaxActiveRenderer("ready", "webgpu", true)).toBe("static");
     expect(parallaxActiveRenderer(undefined, undefined)).toBe("static");
     expect(parallaxActiveRenderer("ready", undefined)).toBe("static");
   });
@@ -78,6 +104,12 @@ describe("parallaxAttrs layer gating", () => {
         { activeRenderer: "webgpu" },
       ),
     ).toMatchObject({ layer: "image", cutoff: 0.35 });
+    expect(
+      parallaxAttrs(
+        { layer: "foreground", disabled: true },
+        { activeRenderer: "webgpu" },
+      ).layer,
+    ).toBe("image");
   });
 
   test("viewer 选项保持 hover gyro/document，同时按 activeRenderer 门控 layer", () => {

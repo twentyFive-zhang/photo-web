@@ -16,7 +16,6 @@ describe("adminParallaxAttrs layer gating", () => {
     const values = resolvePhotoParallax({
       layer: "background",
       cutoff: 0.7,
-      disabled: true,
       trigger: "hover gyro",
       multiplierX: 1.25,
       multiplierY: -0.5,
@@ -34,7 +33,7 @@ describe("adminParallaxAttrs layer gating", () => {
       "focus-blur-on": DEFAULT_PARALLAX_PARAMS.focusBlurOn,
       cutoff: 0.7,
       layer: "background",
-      disabled: true,
+      disabled: false,
     });
   });
 
@@ -42,5 +41,15 @@ describe("adminParallaxAttrs layer gating", () => {
     const values = resolvePhotoParallax({ layer: "image", cutoff: 0.2 });
     expect(adminParallaxAttrs(values, "webgpu").layer).toBe("image");
     expect(adminParallaxAttrs(values, "static").layer).toBe("image");
+  });
+
+  test("disabled=true 即使 WebGPU 就绪也回退 image 层", () => {
+    const values = resolvePhotoParallax({
+      layer: "foreground",
+      disabled: true,
+    });
+    const attrs = adminParallaxAttrs(values, "webgpu");
+    expect(attrs.layer).toBe("image");
+    expect(attrs.disabled).toBe(true);
   });
 });

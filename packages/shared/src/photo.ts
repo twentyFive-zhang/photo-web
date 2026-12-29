@@ -263,26 +263,31 @@ export function resolvePhotoParallax(
 }
 
 /**
- * 非 image 图层仅在 WebGPU 实际就绪时生效；无 WebGPU / WebGL 回退 / 未就绪 /
- * foreground 无独立静态回退时一律回退 image 层，保证照片正常显示。
+ * 非 image 图层仅在 WebGPU 实际就绪且未禁用时生效；无 WebGPU / WebGL 回退 /
+ * 未就绪 / disabled / foreground 无独立静态回退时一律回退 image 层，保证照片正常显示。
  */
 export function effectiveParallaxLayer(
   desired: ParallaxLayer | null | undefined,
   activeRenderer: ParallaxActiveRenderer | null | undefined,
+  disabled = false,
 ): ParallaxLayer {
   const layer = desired ?? "image";
-  if (layer === "image") {
+  if (disabled || layer === "image") {
     return "image";
   }
   return activeRenderer === "webgpu" ? layer : "image";
 }
 
-/** 从组件 data-state 与 data-renderer（或 stats.renderer）判定当前渲染后端。 */
+/**
+ * 从组件 data-state 与 data-renderer（或 stats.renderer）判定当前渲染后端；
+ * 非 ready（loading/static/error/unsupported）或禁用时均回落 static。
+ */
 export function parallaxActiveRenderer(
   state: string | null | undefined,
   renderer: string | null | undefined,
+  disabled = false,
 ): ParallaxActiveRenderer {
-  if (state !== "ready") {
+  if (disabled || state !== "ready") {
     return "static";
   }
   if (renderer === "webgpu") {

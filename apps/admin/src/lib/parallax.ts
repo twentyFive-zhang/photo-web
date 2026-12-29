@@ -24,7 +24,11 @@ export function adminParallaxAttrs(
     "focus-blur": values.focusBlur,
     "focus-blur-on": values.focusBlurOn,
     cutoff: values.cutoff,
-    layer: effectiveParallaxLayer(values.layer, activeRenderer),
+    layer: effectiveParallaxLayer(
+      values.layer,
+      activeRenderer,
+      values.disabled,
+    ),
     disabled: values.disabled,
   };
 }

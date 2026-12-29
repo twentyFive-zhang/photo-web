@@ -221,8 +221,16 @@ export function ParallaxViewer({
   const [fallbackState, setFallbackState] = useState<
     "error" | "unsupported" | null
   >(null);
-  const [activeRenderer, setActiveRenderer] =
-    useState<ParallaxActiveRenderer>("static");
+  const disabled = values.disabled;
+  const sourceKey = `${src}\u0000${depthSrc ?? ""}\u0000${disabled ? "1" : "0"}\u0000${effectEnabled ? "1" : "0"}`;
+  const [trackedRenderer, setTrackedRenderer] = useState<{
+    key: string;
+    renderer: ParallaxActiveRenderer;
+  }>(() => ({ key: sourceKey, renderer: "static" }));
+  const activeRenderer =
+    disabled || !effectEnabled || trackedRenderer.key !== sourceKey
+      ? "static"
+      : trackedRenderer.renderer;
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const parallaxRef = useRef<HTMLElement>(null);
   const imageAreaRef = useRef<HTMLDivElement | null>(null);
@@ -253,26 +261,35 @@ export function ParallaxViewer({
 
   // 监听自定义元素状态：parallax-ready 清除提示并按 data-renderer 判定实际后端；
   // parallax-error / unsupported / webgl 回退时回落 static（非 image 层自动回退 image）；
-  // 挂载/切换模式时若 dataset.state 已落在 error/unsupported 也立即显示。
-  // biome-ignore lint/correctness/useExhaustiveDependencies: depthSrc/src 变化时重新挂监听并重读 dataset.state
+  // MutationObserver 捕获 #hibernate / disabled 等不派发事件的静默 state 变化；
+  // disabled 或 src/depthSrc 变化通过 sourceKey 在当次渲染立即回落 static，并重挂监听。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: disabled/depthSrc/src 变化时重新挂监听并重读 dataset.state
   useEffect(() => {
+    const setRenderer = (next: ParallaxActiveRenderer) => {
+      setTrackedRenderer((current) =>
+        current.key === sourceKey && current.renderer === next
+          ? current
+          : { key: sourceKey, renderer: next },
+      );
+    };
     if (!effectEnabled) {
-      setActiveRenderer("static");
+      setRenderer("static");
       return;
     }
     const element = parallaxRef.current;
     if (!element) return;
     setFallbackState(null);
-    setActiveRenderer("static");
+    setRenderer("static");
 
     const readActiveRenderer = () => {
       const statsRenderer = (
         element as HTMLElement & { stats?: { renderer?: string } }
       ).stats?.renderer;
-      setActiveRenderer(
+      setRenderer(
         parallaxActiveRenderer(
           element.dataset.state,
           element.dataset.renderer ?? statsRenderer,
+          disabled,
         ),
       );
     };
@@ -285,7 +302,7 @@ export function ParallaxViewer({
       setFallbackState(
         detail?.state === "unsupported" ? "unsupported" : "error",
       );
-      setActiveRenderer("static");
+      setRenderer("static");
     };
     const readDatasetState = () => {
       const state = element.dataset.state;
@@ -295,14 +312,20 @@ export function ParallaxViewer({
       readActiveRenderer();
     };
 
+    const observer = new MutationObserver(readDatasetState);
+    observer.observe(element, {
+      attributes: true,
+      attributeFilter: ["data-state", "data-renderer"],
+    });
     element.addEventListener("parallax-ready", handleReady);
     element.addEventListener("parallax-error", handleError);
     readDatasetState();
     return () => {
+      observer.disconnect();
       element.removeEventListener("parallax-ready", handleReady);
       element.removeEventListener("parallax-error", handleError);
     };
-  }, [effectEnabled, depthSrc, src]);
+  }, [disabled, depthSrc, effectEnabled, sourceKey, src]);
 
   function updateParam<K extends keyof ResolvedPhotoParallax>(
     key: K,

@@ -55,6 +55,10 @@ export function parallaxAttrs(
     "focus-blur": resolved.focusBlur,
     "focus-blur-on": resolved.focusBlurOn,
     cutoff: resolved.cutoff,
-    layer: effectiveParallaxLayer(resolved.layer, opts?.activeRenderer),
+    layer: effectiveParallaxLayer(
+      resolved.layer,
+      opts?.activeRenderer,
+      resolved.disabled,
+    ),
   };
 }
