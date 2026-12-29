@@ -26,7 +26,8 @@ export interface ParallaxViewerProps {
   depthError: string | null;
   params?: PhotoParallax | null;
   onClose: () => void;
-  onRebuildDepth: () => void;
+  /** 仅超管提供：强制重算深度图（缺省隐藏按钮）。 */
+  onRebuildDepth?: () => void;
   rebuildPending: boolean;
   onSaveParams: (params: ResolvedPhotoParallax | null) => void;
   savePending: boolean;
@@ -573,15 +574,17 @@ export function ParallaxViewer({
               >
                 恢复默认
               </Button>
-              <Button
-                disabled={rebuildPending || savePending}
-                onClick={onRebuildDepth}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                重算深度
-              </Button>
+              {onRebuildDepth && (
+                <Button
+                  disabled={rebuildPending || savePending}
+                  onClick={onRebuildDepth}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  重算深度
+                </Button>
+              )}
             </div>
           </div>
         </aside>

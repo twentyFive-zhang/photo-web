@@ -60,7 +60,8 @@ async function ShareContent({
     <>
       <h1 className="text-4xl font-medium tracking-tight">{album.title}</h1>
       <p className="text-sm text-neutral-500">
-        仅链接可见 · {album.photos.length} 张照片
+        仅链接可见 · {album.author ? `@${album.author} · ` : ""}
+        {album.photos.length} 张照片
       </p>
 
       <div className="pt-4">

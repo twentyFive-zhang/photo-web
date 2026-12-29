@@ -1,10 +1,13 @@
 import { Body, Controller, Get, Param, Post, Query } from "@nestjs/common";
 import type { CreateBaiduImportInput, ImportJob } from "@photo/shared";
 import { createBaiduImportInputSchema } from "@photo/shared";
+import { SuperAdmin } from "../auth/current-user.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ImportService } from "./import.service.js";
 
+/** 网盘导入仅超管（ADR 0008）。 */
+@SuperAdmin()
 @Controller("admin/imports")
 export class ImportController {
   constructor(private readonly importService: ImportService) {}

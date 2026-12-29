@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import type {
+  AuthUser,
   Photo,
   PublicRendition,
   SetPhotoTagsInput,
@@ -32,6 +33,7 @@ import type { GeneratedRendition } from "./photo-processing.service.js";
 import { PhotoProcessingService } from "./photo-processing.service.js";
 
 const photoInclude = {
+  tenant: { select: { name: true } },
   renditions: true,
   depth: true,
   tags: { include: { tag: true } },
@@ -62,6 +64,8 @@ function toPhoto(photo: PhotoWithRelations): Photo {
     caption: photo.caption,
     originalKey: photo.originalKey,
     sha256: photo.sha256,
+    tenantId: photo.tenantId,
+    ownerUsername: photo.tenant.name,
     width: photo.width,
     height: photo.height,
     exif: (photo.exif as Photo["exif"]) ?? null,
@@ -104,6 +108,28 @@ async function toParallaxData(
   };
 }
 
+/** 租户作用域：超管不受租户限制，普通用户只看自己租户。 */
+function tenantScope(user: AuthUser): { tenantId?: string } {
+  return user.role === "super_admin" ? {} : { tenantId: user.tenantId };
+}
+
+/** 取可访问照片（超管任意租户；普通用户仅本租户，跨租户按不存在处理不泄漏存在性）。 */
+async function requirePhoto(
+  prisma: PrismaService,
+  user: AuthUser,
+  photoId: string,
+  select: { id: true } | { id: true; tenantId: true } = { id: true },
+): Promise<{ id: string; tenantId?: string }> {
+  const photo = await prisma.photo.findFirst({
+    where: { id: photoId, ...tenantScope(user) },
+    select,
+  });
+  if (!photo) {
+    throw new NotFoundException("照片不存在");
+  }
+  return photo;
+}
+
 function toRenditionRecord(rendition: GeneratedRendition, key: string) {
   return {
     variant: rendition.variant,
@@ -131,9 +157,15 @@ export class PhotoService {
   /**
    * 照片库全量列表（挑图弹窗用）：新照片在前。
    * 只带 THUMB rendition 控制响应体积——挑图只需缩略图，完整两档走 get()。
+   * 普通用户只看本租户；超管看全部租户，可用 tenantId 筛选（ADR 0008）。
    */
-  async list(): Promise<Photo[]> {
+  async list(user: AuthUser, tenantId?: string): Promise<Photo[]> {
     const photos = await this.prisma.photo.findMany({
+      where: {
+        // 租户约束放最后：普通用户传 tenantId 也覆盖不了自己的租户（防越权探测）
+        ...(tenantId ? { tenantId } : {}),
+        ...tenantScope(user),
+      },
       orderBy: { createdAt: "desc" },
       include: {
         ...photoInclude,
@@ -146,11 +178,13 @@ export class PhotoService {
   /**
    * 本地上传：变体 + 暂存原件落存储，元数据/EXIF 落库；入队网盘上行推送。
    * 照片只进照片库，不进任何专辑（ADR 0006 收编两段式；专辑组成在挑图页）。
+   * 归属上传者所在租户（ADR 0008：照片租户创建后不可变）。
    */
-  async upload(file: Express.Multer.File): Promise<Photo> {
+  async upload(user: AuthUser, file: Express.Multer.File): Promise<Photo> {
     this.processing.assertUploadable(file.mimetype, file.size);
     const photo = await this.createPhotoFromBuffer(file.buffer, {
       stageOriginal: true,
+      tenantId: user.tenantId,
     });
     await this.netdisk.enqueuePush(photo.id);
     return photo;
@@ -168,13 +202,16 @@ export class PhotoService {
    */
   async createPhotoFromBuffer(
     buffer: Buffer,
-    options: { stageOriginal?: boolean } = {},
+    options: { stageOriginal?: boolean; tenantId: string },
   ): Promise<Photo> {
     await this.processing.assertBufferSupported(buffer);
 
     const sha256 = createHash("sha256").update(buffer).digest("hex");
+    // 复合唯一 (tenantId, sha256)：同租户内去重，不同租户可各存同图（不泄漏存在性）
     const duplicate = await this.prisma.photo.findUnique({
-      where: { sha256 },
+      where: {
+        tenantId_sha256: { tenantId: options.tenantId, sha256 },
+      },
       select: { id: true },
     });
     if (duplicate) {
@@ -209,6 +246,7 @@ export class PhotoService {
               publicId,
               originalKey,
               sha256,
+              tenantId: options.tenantId,
               width: original.width,
               height: original.height,
               // PhotoExif 无索引签名，Prisma Json 输入需要显式收窄
@@ -228,7 +266,7 @@ export class PhotoService {
         // 事务提交后入队深度预计算（本地上传与网盘导入共用）
         await this.enqueueDepth(created.id);
         // 事务返回类型不带 include，重新查询补齐关联
-        return this.get(created.id);
+        return this.getById(created.id);
       } catch (error) {
         // 清理已写入的文件后重试（publicId 撞唯一约束；导入未落原件时该键本就不存在）
         await this.storage.deleteMany([
@@ -248,7 +286,8 @@ export class PhotoService {
    * 母版权威在网盘——dlink 下载原件，sha256 校验一致后重新生成
    * thumb/display 覆盖本地变体。本地变体丢失/损坏时用。
    */
-  async rebuildRenditions(id: string): Promise<Photo> {
+  async rebuildRenditions(user: AuthUser, id: string): Promise<Photo> {
+    await requirePhoto(this.prisma, user, id);
     const photo = await this.prisma.photo.findUnique({
       where: { id },
       select: { id: true, publicId: true, sha256: true, netdiskFsId: true },
@@ -289,7 +328,7 @@ export class PhotoService {
     });
     // 变体重建后强制重算深度图（旧深度图对应旧 display）
     await this.enqueueDepth(id, { force: true });
-    return this.get(id);
+    return this.getById(id);
   }
 
   /** 深度预计算入队（best-effort：失败只记日志不阻断照片主流程，重启 stale 恢复兜底）。 */
@@ -306,7 +345,8 @@ export class PhotoService {
     }
   }
 
-  async get(id: string): Promise<Photo> {
+  /** 内部按 id 取照片（已完成权限校验或新建流程内部使用）。 */
+  private async getById(id: string): Promise<Photo> {
     const photo = await this.prisma.photo.findUnique({
       where: { id },
       include: photoInclude,
@@ -317,7 +357,23 @@ export class PhotoService {
     return toPhoto(photo);
   }
 
-  async update(id: string, input: UpdatePhotoInput): Promise<Photo> {
+  async get(user: AuthUser, id: string): Promise<Photo> {
+    const photo = await this.prisma.photo.findFirst({
+      where: { id, ...tenantScope(user) },
+      include: photoInclude,
+    });
+    if (!photo) {
+      throw new NotFoundException("照片不存在");
+    }
+    return toPhoto(photo);
+  }
+
+  async update(
+    user: AuthUser,
+    id: string,
+    input: UpdatePhotoInput,
+  ): Promise<Photo> {
+    await requirePhoto(this.prisma, user, id);
     const parallaxData = await toParallaxData(this.prisma, id, input.parallax);
     const photo = await this.prisma.photo
       .update({
@@ -339,9 +395,10 @@ export class PhotoService {
    * 删除照片 = 移除索引（ADR 0006 删除不变量）：站内记录与本地变体清理，
    * 网盘文件原地保留——脱离索引后由下行扫描回收到待导入清单，重新导入即恢复。
    */
-  async remove(id: string): Promise<void> {
-    const photo = await this.prisma.photo.findUnique({
-      where: { id },
+  async remove(user: AuthUser, id: string): Promise<void> {
+    await requirePhoto(this.prisma, user, id);
+    const photo = await this.prisma.photo.findFirst({
+      where: { id, ...tenantScope(user) },
       select: {
         publicId: true,
         originalKey: true,
@@ -364,9 +421,9 @@ export class PhotoService {
     ]);
   }
 
-  async batchDelete(photoIds: string[]): Promise<number> {
+  async batchDelete(user: AuthUser, photoIds: string[]): Promise<number> {
     const photos = await this.prisma.photo.findMany({
-      where: { id: { in: photoIds } },
+      where: { id: { in: photoIds }, ...tenantScope(user) },
       select: {
         id: true,
         publicId: true,
@@ -378,7 +435,7 @@ export class PhotoService {
     await this.netdisk.removeQueuedPushJobs(photos.map((photo) => photo.id));
     await this.parallax.removeQueuedJobs(photos.map((photo) => photo.id));
     const result = await this.prisma.photo.deleteMany({
-      where: { id: { in: photoIds } },
+      where: { id: { in: photos.map((photo) => photo.id) } },
     });
     await this.storage.deleteMany(
       photos.flatMap((photo) => [
@@ -390,22 +447,31 @@ export class PhotoService {
     return result.count;
   }
 
-  /** 全量替换照片标签；name 写入前规范化（trim/空白合并/小写去重）。 */
-  async setTags(photoId: string, input: SetPhotoTagsInput): Promise<Photo> {
-    const photo = await this.prisma.photo.findUnique({
-      where: { id: photoId },
-      select: { id: true },
+  /** 全量替换照片标签；name 写入前规范化（trim/空白合并/小写去重）；标签按租户隔离。 */
+  async setTags(
+    user: AuthUser,
+    photoId: string,
+    input: SetPhotoTagsInput,
+  ): Promise<Photo> {
+    const photo = await requirePhoto(this.prisma, user, photoId, {
+      id: true,
+      tenantId: true,
     });
-    if (!photo) {
+    if (!photo.tenantId) {
       throw new NotFoundException("照片不存在");
     }
+    const tenantId = photo.tenantId;
 
     const names = normalizeTagNames(input.names);
 
     await this.prisma.$transaction(async (tx) => {
       const tags = await Promise.all(
         names.map((name) =>
-          tx.tag.upsert({ where: { name }, update: {}, create: { name } }),
+          tx.tag.upsert({
+            where: { tenantId_name: { tenantId, name } },
+            update: {},
+            create: { name, tenantId },
+          }),
         ),
       );
 
@@ -424,7 +490,7 @@ export class PhotoService {
       );
     });
 
-    return this.get(photoId);
+    return this.getById(photoId);
   }
 }
 

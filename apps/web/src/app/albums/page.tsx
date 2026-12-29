@@ -63,6 +63,7 @@ async function AlbumList() {
             <div className="space-y-1">
               <h2 className="font-medium text-neutral-100">{album.title}</h2>
               <p className="text-sm text-neutral-500">
+                {album.author ? `@${album.author} · ` : ""}
                 {album.photoCount} 张照片
                 {album.publishedAt
                   ? ` · ${new Date(album.publishedAt).toLocaleDateString("zh-CN")}`

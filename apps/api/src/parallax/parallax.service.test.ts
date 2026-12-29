@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { NotFoundException } from "@nestjs/common";
+import type { AuthUser } from "@photo/shared";
 import { Prisma } from "@prisma/client";
 import { ParallaxService } from "./parallax.service.js";
 
@@ -77,6 +78,8 @@ function makeService(
 
   const prisma = {
     photo: {
+      findFirst: async () =>
+        options.photo === undefined ? { id: "photo-1" } : options.photo,
       findUnique: async () =>
         options.photo === undefined ? { id: "photo-1" } : options.photo,
     },
@@ -160,6 +163,15 @@ function makeService(
     deletedKeys,
   };
 }
+
+const SUPER_ADMIN: AuthUser = {
+  id: "user-1",
+  username: "admin",
+  role: "super_admin",
+  mustChangePassword: false,
+  tenantId: "tenant-main",
+  tenantName: "admin",
+};
 
 describe("ParallaxService 入队与恢复", () => {
   test("stale 恢复：条件 updateMany 抢占后按同代 jobId 重新入队", async () => {
@@ -334,9 +346,9 @@ describe("ParallaxService 入队与恢复", () => {
   test("rebuildDepth：照片不存在抛 404，不 upsert 不入队", async () => {
     const { service, upserts, adds } = makeService({ photo: null });
 
-    await expect(service.rebuildDepth("photo-missing")).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(
+      service.rebuildDepth(SUPER_ADMIN, "photo-missing"),
+    ).rejects.toThrow(NotFoundException);
     expect(upserts).toEqual([]);
     expect(adds).toEqual([]);
   });
@@ -347,7 +359,7 @@ describe("ParallaxService 入队与恢复", () => {
       existingJobs: { "depth-photo-1-r2": "delayed" },
     });
 
-    const depth = await service.rebuildDepth("photo-1");
+    const depth = await service.rebuildDepth(SUPER_ADMIN, "photo-1");
 
     expect(adds).toHaveLength(1);
     expect(adds[0].data).toEqual({ photoId: "photo-1", revision: 3 });
@@ -362,7 +374,7 @@ describe("ParallaxService 入队与恢复", () => {
       addError: new Error("Redis 不可用"),
     });
 
-    await expect(service.rebuildDepth("photo-1")).rejects.toThrow(
+    await expect(service.rebuildDepth(SUPER_ADMIN, "photo-1")).rejects.toThrow(
       "Redis 不可用",
     );
     expect(upserts).toHaveLength(1);
