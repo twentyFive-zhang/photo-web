@@ -3,11 +3,13 @@ import {
   type NetdiskManagedFiles,
   type NetdiskScanTriggered,
   type NetdiskStatus,
+  type ParallaxStats,
   type SiteSetting,
   socialLinkSchema,
 } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   Cloud,
   Inbox,
   KeyRound,
@@ -142,6 +144,7 @@ function SettingsForm() {
       />
       <PendingImportSection />
       <ManagedFilesSection />
+      <ParallaxStatsSection />
     </main>
   );
 }
@@ -621,6 +624,140 @@ function ManagedFilesSection() {
             title="解除托管"
           />
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** 字节数 → 易读占用（KB / MB，保留一位小数）。 */
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${bytes} B`;
+}
+
+/**
+ * 深度预计算可观测性卡片（JIANGLIUER-528 M4）：深度库存量与占用、队列深度、
+ * 最近执行耗时/成功率/最近失败（内存窗口，重启清零）。仅超管设置页渲染。
+ * 队列/DB 仍有在途任务时每 5s 轮询，空闲即停；队列不可用时降级显示「队列不可用」。
+ */
+function ParallaxStatsSection() {
+  const queryKey = ["parallax-stats"];
+
+  const statsQuery = useQuery({
+    queryKey,
+    queryFn: () => apiFetch<ParallaxStats>("/admin/photos/parallax/stats"),
+    retry: false,
+    refetchInterval: (query) => {
+      const stats = query.state.data;
+      if (!stats) return false;
+      const queuePending = stats.queue
+        ? stats.queue.waiting + stats.queue.active + stats.queue.delayed
+        : 0;
+      const depthPending = stats.depth.queued + stats.depth.processing;
+      return queuePending + depthPending > 0 ? 5000 : false;
+    },
+  });
+
+  const stats = statsQuery.data;
+  const recent = stats?.recent;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-1.5">
+          <Activity size={15} />
+          深度任务状态
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {statsQuery.isPending ? (
+          <p className="text-sm text-neutral-500">加载中…</p>
+        ) : statsQuery.isError && !stats ? (
+          <div className="space-y-2">
+            <p className="text-sm text-neutral-500">
+              加载失败：{statsQuery.error?.message ?? "未知错误"}
+            </p>
+            <Button
+              disabled={statsQuery.isFetching}
+              onClick={() => {
+                void statsQuery.refetch();
+              }}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <RefreshCw size={13} />
+              刷新
+            </Button>
+          </div>
+        ) : stats ? (
+          <div className="space-y-4 text-sm text-neutral-400">
+            {statsQuery.isError && (
+              <p className="text-xs text-red-400">
+                刷新失败，保留上次数据：
+                {statsQuery.error?.message ?? "未知错误"}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <Button
+                disabled={statsQuery.isFetching}
+                onClick={() => {
+                  void statsQuery.refetch();
+                }}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                <RefreshCw size={13} />
+                {statsQuery.isFetching ? "刷新中…" : "刷新"}
+              </Button>
+            </div>
+            <div className="space-y-1">
+              <p>
+                深度图：总数 {stats.depth.total} · 就绪 {stats.depth.ready} ·
+                排队 {stats.depth.queued} · 计算中 {stats.depth.processing} ·
+                失败 {stats.depth.failed} · 占用{" "}
+                {formatBytes(stats.depth.bytes)}
+              </p>
+              <p>
+                {stats.queue
+                  ? `队列：等待 ${stats.queue.waiting} · 处理中 ${stats.queue.active} · 延迟 ${stats.queue.delayed}`
+                  : "队列不可用"}
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p>
+                最近执行：
+                {recent && recent.total > 0
+                  ? `共 ${recent.total} 次 · 成功 ${recent.succeeded} · 失败 ${recent.failed} · 成功率 ${
+                      recent.successRate === null
+                        ? "—"
+                        : `${Math.round(recent.successRate * 100)}%`
+                    } · 平均 ${
+                      recent.avgDurationMs === null
+                        ? "—"
+                        : `${recent.avgDurationMs} ms`
+                    } · P95 ${
+                      recent.p95DurationMs === null
+                        ? "—"
+                        : `${recent.p95DurationMs} ms`
+                    }`
+                  : "服务启动后尚无执行记录"}
+              </p>
+              {recent?.lastFailure && (
+                <p className="text-neutral-500">
+                  最近失败：{new Date(recent.lastFailure.at).toLocaleString()} ·{" "}
+                  {recent.lastFailure.photoId} · {recent.lastFailure.error}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   );

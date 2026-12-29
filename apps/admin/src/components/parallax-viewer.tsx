@@ -29,7 +29,7 @@ export interface ParallaxViewerProps {
   /** 仅超管提供：强制重算深度图（缺省隐藏按钮）。 */
   onRebuildDepth?: () => void;
   rebuildPending: boolean;
-  onSaveParams: (params: ResolvedPhotoParallax | null) => void;
+  onSaveParams: (params: ResolvedPhotoParallax | null) => Promise<void>;
   savePending: boolean;
 }
 
@@ -257,6 +257,17 @@ export function ParallaxViewer({
         trigger: next.length === 0 ? "auto" : next.join(" "),
       };
     });
+  }
+
+  /** 恢复默认：乐观置默认值，保存失败时回滚到操作前的编辑值。 */
+  async function handleReset() {
+    const previous = values;
+    setValues({ ...DEFAULT_PARALLAX_PARAMS });
+    try {
+      await onSaveParams(null);
+    } catch {
+      setValues(previous);
+    }
   }
 
   const parallaxAttrs = {
@@ -555,7 +566,9 @@ export function ParallaxViewer({
             <div className="flex flex-wrap gap-2">
               <Button
                 disabled={savePending}
-                onClick={() => onSaveParams(values)}
+                onClick={() => {
+                  void onSaveParams(values).catch(() => undefined);
+                }}
                 size="sm"
                 type="button"
                 variant="secondary"
@@ -565,8 +578,7 @@ export function ParallaxViewer({
               <Button
                 disabled={savePending}
                 onClick={() => {
-                  setValues({ ...DEFAULT_PARALLAX_PARAMS });
-                  onSaveParams(null);
+                  void handleReset();
                 }}
                 size="sm"
                 type="button"

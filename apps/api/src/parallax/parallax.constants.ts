@@ -23,6 +23,9 @@ export { MAX_DEPTH_BATCH } from "@photo/shared";
 /** 队列孤儿自愈扫描间隔：周期性补回「DB QUEUED 但队列无 job」的深度任务。 */
 export const ORPHAN_SWEEP_INTERVAL_MS = 60_000;
 
+/** 可观测性：内存环形缓冲保留的最近深度任务执行尝试数（重启清零）。 */
+export const RECENT_DEPTH_JOB_WINDOW = 100;
+
 /** BullMQ jobId：每代 revision 唯一（新代不与 active 旧代撞 id；同代重入队幂等去重）。 */
 export function depthJobId(photoId: string, revision: number): string {
   return `depth-${photoId}-r${revision}`;
