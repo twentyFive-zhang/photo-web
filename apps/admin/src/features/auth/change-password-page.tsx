@@ -56,7 +56,7 @@ function ChangePasswordForm() {
   });
 
   return (
-    <main className="mx-auto min-h-screen max-w-md space-y-6 p-4 sm:p-8">
+    <main className="mx-auto flex-1 w-full max-w-md space-y-6 p-4 sm:p-8">
       <h1 className="flex items-center gap-2 text-2xl font-medium">
         <KeyRound size={22} />
         修改密码

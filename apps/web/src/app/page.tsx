@@ -6,7 +6,7 @@ import { fetchApi } from "@/lib/fetch-api";
 
 export default function Home() {
   return (
-    <main className="flex min-h-screen flex-col items-center px-6 py-24">
+    <main className="flex w-full flex-1 flex-col items-center px-6 py-24">
       <section className="w-full max-w-2xl space-y-6 text-center">
         <p className="text-xs uppercase tracking-[0.35em] text-neutral-500">
           Jiangliuer Photography

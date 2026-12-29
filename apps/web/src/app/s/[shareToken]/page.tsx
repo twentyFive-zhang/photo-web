@@ -30,7 +30,7 @@ export async function generateMetadata({
 
 export default function SharePage({ params }: PageProps) {
   return (
-    <main className="mx-auto min-h-[70vh] max-w-6xl space-y-8 px-6 py-16">
+    <main className="mx-auto w-full flex-1 max-w-6xl space-y-8 px-6 py-16">
       <Suspense fallback={<p className="text-neutral-500">加载中…</p>}>
         <ShareContent params={params} />
       </Suspense>

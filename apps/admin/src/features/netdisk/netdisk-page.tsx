@@ -346,14 +346,14 @@ function NetdiskBrowser() {
   if (statusQuery.isPending) {
     return (
       <AdminShell>
-        <main className="p-8 text-sm text-neutral-400">加载中…</main>
+        <main className="flex-1 p-8 text-sm text-neutral-400">加载中…</main>
       </AdminShell>
     );
   }
   if (statusQuery.data && !statusQuery.data.connected) {
     return (
       <AdminShell>
-        <main className="mx-auto max-w-6xl space-y-3 p-8">
+        <main className="mx-auto flex-1 w-full max-w-6xl space-y-3 p-8">
           <h1 className="text-2xl font-medium">网盘</h1>
           <p className="text-sm text-neutral-400">
             尚未连接百度网盘，请先到站点设置完成授权。
@@ -407,7 +407,7 @@ function NetdiskBrowser() {
 
   return (
     <AdminShell>
-      <main className="mx-auto min-h-screen max-w-6xl space-y-4 p-4 sm:p-8">
+      <main className="mx-auto flex-1 w-full max-w-6xl space-y-4 p-4 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <h1 className="text-2xl font-medium">网盘</h1>
