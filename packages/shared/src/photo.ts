@@ -139,6 +139,9 @@ const parallaxLayerSchema = z.enum([
   "flat",
   "background",
 ]);
+export type ParallaxLayer = z.infer<typeof parallaxLayerSchema>;
+/** `<img-auto-parallax>` 实际生效的渲染后端（data-renderer / stats.renderer）。 */
+export type ParallaxActiveRenderer = "webgpu" | "webgl" | "static";
 
 /** 照片视差可调参数（null = 取应用默认 DEFAULT_PARALLAX_PARAMS）。 */
 export const photoParallaxSchema = z.object({
@@ -257,6 +260,38 @@ export function resolvePhotoParallax(
     cutoff: params?.cutoff ?? 0.6,
     layer: params?.layer ?? "image",
   };
+}
+
+/**
+ * 非 image 图层仅在 WebGPU 实际就绪时生效；无 WebGPU / WebGL 回退 / 未就绪 /
+ * foreground 无独立静态回退时一律回退 image 层，保证照片正常显示。
+ */
+export function effectiveParallaxLayer(
+  desired: ParallaxLayer | null | undefined,
+  activeRenderer: ParallaxActiveRenderer | null | undefined,
+): ParallaxLayer {
+  const layer = desired ?? "image";
+  if (layer === "image") {
+    return "image";
+  }
+  return activeRenderer === "webgpu" ? layer : "image";
+}
+
+/** 从组件 data-state 与 data-renderer（或 stats.renderer）判定当前渲染后端。 */
+export function parallaxActiveRenderer(
+  state: string | null | undefined,
+  renderer: string | null | undefined,
+): ParallaxActiveRenderer {
+  if (state !== "ready") {
+    return "static";
+  }
+  if (renderer === "webgpu") {
+    return "webgpu";
+  }
+  if (renderer === "webgl") {
+    return "webgl";
+  }
+  return "static";
 }
 
 /** 解析 DB JSONB 稀疏参数：非对象 → {}；逐键校验，合法键保留，非法 / 未知键丢弃。 */

@@ -70,7 +70,7 @@ async function FeaturedStrip() {
               className="aspect-square w-full rounded-xl object-cover transition-opacity hover:opacity-80"
               decoding="async"
               loading="lazy"
-              sizes="(min-width: 896px) 290px, calc((100vw - 60px) / 2)"
+              sizes="(min-width: 944px) 291px, (min-width: 640px) calc((100vw - 72px) / 3), calc((100vw - 60px) / 2)"
               src={display.url}
               srcSet={buildSrcSet(photo.renditions)}
             />

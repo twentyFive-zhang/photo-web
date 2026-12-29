@@ -1,0 +1,99 @@
+import { describe, expect, test } from "bun:test";
+import {
+  DEFAULT_PARALLAX_PARAMS,
+  effectiveParallaxLayer,
+  parallaxActiveRenderer,
+} from "@photo/shared";
+import { parallaxAttrs } from "./parallax";
+
+describe("effectiveParallaxLayer", () => {
+  test("仅 WebGPU 生效非 image 层；webgl/static/未就绪/缺省回退 image", () => {
+    for (const layer of ["foreground", "flat", "background"] as const) {
+      expect(effectiveParallaxLayer(layer, "webgpu")).toBe(layer);
+      expect(effectiveParallaxLayer(layer, "webgl")).toBe("image");
+      expect(effectiveParallaxLayer(layer, "static")).toBe("image");
+      expect(effectiveParallaxLayer(layer, null)).toBe("image");
+      expect(effectiveParallaxLayer(layer, undefined)).toBe("image");
+    }
+    expect(effectiveParallaxLayer("image", "webgpu")).toBe("image");
+    expect(effectiveParallaxLayer("image", "static")).toBe("image");
+    expect(effectiveParallaxLayer(null, "webgpu")).toBe("image");
+    expect(effectiveParallaxLayer(undefined, "webgpu")).toBe("image");
+  });
+});
+
+describe("parallaxActiveRenderer", () => {
+  test("仅 data-state=ready 时信任 data-renderer，其余回落 static", () => {
+    expect(parallaxActiveRenderer("ready", "webgpu")).toBe("webgpu");
+    expect(parallaxActiveRenderer("ready", "webgl")).toBe("webgl");
+    expect(parallaxActiveRenderer("ready", "static")).toBe("static");
+    expect(parallaxActiveRenderer("loading", "webgpu")).toBe("static");
+    expect(parallaxActiveRenderer("unsupported", "webgpu")).toBe("static");
+    expect(parallaxActiveRenderer("error", "webgpu")).toBe("static");
+    expect(parallaxActiveRenderer(undefined, undefined)).toBe("static");
+    expect(parallaxActiveRenderer("ready", undefined)).toBe("static");
+  });
+});
+
+describe("parallaxAttrs layer gating", () => {
+  test("默认未就绪不传非 image 层（即使参数为 foreground）", () => {
+    const attrs = parallaxAttrs({ layer: "foreground", cutoff: 0.35 });
+    expect(attrs.layer).toBe("image");
+    expect(attrs.cutoff).toBe(0.35);
+    const defaults = parallaxAttrs(null);
+    expect(defaults.layer).toBe("image");
+    expect(defaults.cutoff).toBe(DEFAULT_PARALLAX_PARAMS.cutoff);
+  });
+
+  test("WebGPU 就绪才下发期望层；WebGL/static 保持 image", () => {
+    expect(
+      parallaxAttrs(
+        { layer: "foreground", cutoff: 0.35 },
+        { activeRenderer: "webgpu" },
+      ).layer,
+    ).toBe("foreground");
+    expect(
+      parallaxAttrs(
+        { layer: "flat", cutoff: 0.35 },
+        { activeRenderer: "webgpu" },
+      ).layer,
+    ).toBe("flat");
+    expect(
+      parallaxAttrs({ layer: "background" }, { activeRenderer: "webgpu" })
+        .layer,
+    ).toBe("background");
+    expect(
+      parallaxAttrs({ layer: "foreground" }, { activeRenderer: "webgl" }).layer,
+    ).toBe("image");
+    expect(
+      parallaxAttrs({ layer: "foreground" }, { activeRenderer: "static" })
+        .layer,
+    ).toBe("image");
+    expect(
+      parallaxAttrs({ layer: "foreground" }, { activeRenderer: null }).layer,
+    ).toBe("image");
+    expect(
+      parallaxAttrs(
+        { layer: "image", cutoff: 0.35 },
+        { activeRenderer: "webgpu" },
+      ),
+    ).toMatchObject({ layer: "image", cutoff: 0.35 });
+  });
+
+  test("viewer 选项保持 hover gyro/document，同时按 activeRenderer 门控 layer", () => {
+    const notReady = parallaxAttrs(
+      { layer: "flat", strength: 0.02 },
+      { viewer: true },
+    );
+    expect(notReady.trigger).toBe("hover gyro");
+    expect(notReady["trigger-hover-target"]).toBe("document");
+    expect(notReady.strength).toBe(0.02);
+    expect(notReady.layer).toBe("image");
+
+    const ready = parallaxAttrs(
+      { layer: "flat" },
+      { viewer: true, activeRenderer: "webgpu" },
+    );
+    expect(ready.layer).toBe("flat");
+  });
+});

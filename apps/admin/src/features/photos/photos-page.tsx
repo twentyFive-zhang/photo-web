@@ -53,6 +53,7 @@ import { apiFetch, mediaUrl } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { createDepthPollTimer, summarizeDepths } from "@/lib/depth-poll";
 import {
+  batchSelectionAction,
   buildBatchDepthToast,
   sliceDepthBatch,
   withDepthBatchOverflow,
@@ -147,14 +148,23 @@ export function PhotosPage() {
       } else {
         toast(message);
       }
-      // 选中照片批量重算全部入队成功（无失败、无服务端剩余、无本地截断溢出）时清空选择
-      if (
-        variables.fromSelection &&
-        result.failed === 0 &&
-        result.remaining === 0 &&
-        variables.overflow === 0
-      ) {
-        setSelected(new Set());
+      if (variables.fromSelection) {
+        const action = batchSelectionAction(
+          variables.photoIds,
+          result,
+          variables.overflow,
+        );
+        if (action.type === "clear") {
+          setSelected(new Set());
+        } else if (action.type === "remove" && action.ids.length > 0) {
+          setSelected((current) => {
+            const next = new Set(current);
+            for (const id of action.ids) {
+              next.delete(id);
+            }
+            return next;
+          });
+        }
       }
       void invalidate();
     },
@@ -444,9 +454,30 @@ export function PhotosPage() {
         )}
 
         {photosQuery.isPending && <p className="text-neutral-400">加载中…</p>}
-        {!photosQuery.isPending && photos.length === 0 && (
-          <p className="text-neutral-500">该筛选下没有照片。</p>
+        {photosQuery.isError && photosQuery.data === undefined && (
+          <div className="flex flex-wrap items-center gap-3 text-sm text-red-400">
+            <span>
+              照片加载失败：{photosQuery.error?.message ?? "未知错误"}
+            </span>
+            <Button
+              disabled={photosQuery.isFetching}
+              onClick={() => {
+                void photosQuery.refetch();
+              }}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <RotateCcw size={12} />
+              重试
+            </Button>
+          </div>
         )}
+        {!photosQuery.isPending &&
+          !(photosQuery.isError && photosQuery.data === undefined) &&
+          photos.length === 0 && (
+            <p className="text-neutral-500">该筛选下没有照片。</p>
+          )}
 
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
           {photos.map((photo) => {

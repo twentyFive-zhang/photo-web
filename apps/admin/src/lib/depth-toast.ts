@@ -53,3 +53,29 @@ export function withDepthBatchOverflow(
   }
   return { ...result, remaining: result.remaining + overflow };
 }
+
+export type BatchSelectionAction =
+  | { type: "keep" }
+  | { type: "clear" }
+  | { type: "remove"; ids: string[] };
+
+/**
+ * 选中批量入队成功后的选择更新动作：
+ * - 有失败或服务端 remaining：保留原选择（便于重试/再次点击）
+ * - 无本地溢出（本次已覆盖全部选中）：清空选择
+ * - 有本地溢出且无失败/剩余：移除本次已发送的前 MAX_DEPTH_BATCH 个，保留尾部，
+ *   让再次点击继续发送下一批（避免同一批 500 个反复重发卡死）
+ */
+export function batchSelectionAction(
+  sentPhotoIds: readonly string[],
+  result: Pick<BatchRebuildDepthResult, "failed" | "remaining">,
+  overflow: number,
+): BatchSelectionAction {
+  if (result.failed !== 0 || result.remaining !== 0) {
+    return { type: "keep" };
+  }
+  if (overflow <= 0) {
+    return { type: "clear" };
+  }
+  return { type: "remove", ids: sentPhotoIds.slice(0, MAX_DEPTH_BATCH) };
+}

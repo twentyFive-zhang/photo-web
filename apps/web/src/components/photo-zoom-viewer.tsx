@@ -29,6 +29,7 @@ import {
   ensureParallaxDefined,
   parallaxAttrs,
 } from "@/lib/parallax";
+import { useParallaxActiveRenderer } from "@/lib/use-parallax-active-renderer";
 import { type Point, shouldCloseOnBlankClick } from "@/lib/viewer-geometry";
 
 export interface ZoomPhoto {
@@ -100,15 +101,23 @@ function StaticPhoto({ photo }: { photo: ZoomPhoto }) {
 }
 
 function ActivePhoto({ photo }: { photo: ZoomPhoto }) {
-  if (!photo.depthSrc || !canParallax(photo.depthSrc, photo.parallax)) {
+  const active =
+    Boolean(photo.depthSrc) && canParallax(photo.depthSrc, photo.parallax);
+  const { ref, activeRenderer } = useParallaxActiveRenderer({
+    active,
+    src: photo.src,
+    depthSrc: photo.depthSrc,
+  });
+  if (!photo.depthSrc || !active) {
     return <StaticPhoto photo={photo} />;
   }
   return (
     <img-auto-parallax
-      {...parallaxAttrs(photo.parallax, { viewer: true })}
+      {...parallaxAttrs(photo.parallax, { viewer: true, activeRenderer })}
       alt={photo.alt}
       className="block h-full w-full rounded-[8px] object-contain"
       decoding="async"
+      ref={ref}
       src={photo.src}
       src-depth={photo.depthSrc}
     >

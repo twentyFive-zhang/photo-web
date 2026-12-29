@@ -1,9 +1,14 @@
 import type {
   DepthStatus,
+  ParallaxActiveRenderer,
   PhotoParallax,
   ResolvedPhotoParallax,
 } from "@photo/shared";
-import { DEFAULT_PARALLAX_PARAMS, resolvePhotoParallax } from "@photo/shared";
+import {
+  DEFAULT_PARALLAX_PARAMS,
+  parallaxActiveRenderer,
+  resolvePhotoParallax,
+} from "@photo/shared";
 import { configure } from "img-auto-parallax";
 import { X } from "lucide-react";
 import {
@@ -15,6 +20,7 @@ import {
 } from "react";
 import "img-auto-parallax/define";
 import { Button } from "@/components/ui/button";
+import { adminParallaxAttrs } from "@/lib/parallax";
 import { lockPageScroll } from "@/lib/scroll-lock";
 import { type Point, shouldCloseOnBlankClick } from "@/lib/viewer-geometry";
 
@@ -215,6 +221,8 @@ export function ParallaxViewer({
   const [fallbackState, setFallbackState] = useState<
     "error" | "unsupported" | null
   >(null);
+  const [activeRenderer, setActiveRenderer] =
+    useState<ParallaxActiveRenderer>("static");
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const parallaxRef = useRef<HTMLElement>(null);
   const imageAreaRef = useRef<HTMLDivElement | null>(null);
@@ -243,27 +251,48 @@ export function ParallaxViewer({
     return () => window.removeEventListener("keydown", handleKeydown);
   }, [onClose]);
 
-  // 监听自定义元素状态：parallax-ready 清除提示，parallax-error 显示回退提示；
+  // 监听自定义元素状态：parallax-ready 清除提示并按 data-renderer 判定实际后端；
+  // parallax-error / unsupported / webgl 回退时回落 static（非 image 层自动回退 image）；
   // 挂载/切换模式时若 dataset.state 已落在 error/unsupported 也立即显示。
   // biome-ignore lint/correctness/useExhaustiveDependencies: depthSrc/src 变化时重新挂监听并重读 dataset.state
   useEffect(() => {
-    if (!effectEnabled) return;
+    if (!effectEnabled) {
+      setActiveRenderer("static");
+      return;
+    }
     const element = parallaxRef.current;
     if (!element) return;
     setFallbackState(null);
+    setActiveRenderer("static");
 
-    const handleReady = () => setFallbackState(null);
+    const readActiveRenderer = () => {
+      const statsRenderer = (
+        element as HTMLElement & { stats?: { renderer?: string } }
+      ).stats?.renderer;
+      setActiveRenderer(
+        parallaxActiveRenderer(
+          element.dataset.state,
+          element.dataset.renderer ?? statsRenderer,
+        ),
+      );
+    };
+    const handleReady = () => {
+      setFallbackState(null);
+      readActiveRenderer();
+    };
     const handleError = (event: Event) => {
       const detail = (event as CustomEvent<{ state?: string }>).detail;
       setFallbackState(
         detail?.state === "unsupported" ? "unsupported" : "error",
       );
+      setActiveRenderer("static");
     };
     const readDatasetState = () => {
       const state = element.dataset.state;
       if (state === "error" || state === "unsupported") {
         setFallbackState(state);
       }
+      readActiveRenderer();
     };
 
     element.addEventListener("parallax-ready", handleReady);
@@ -347,21 +376,7 @@ export function ParallaxViewer({
     }
   }
 
-  const parallaxAttrs = {
-    strength: values.strength,
-    "focus-depth": values.focusDepth,
-    smoothing: values.smoothing,
-    trigger: values.trigger,
-    "trigger-target": values.triggerTarget,
-    idle: values.idle,
-    multiplier: `${values.multiplierX} ${values.multiplierY}`,
-    zoom: values.zoom,
-    "focus-blur": values.focusBlur,
-    "focus-blur-on": values.focusBlurOn,
-    cutoff: values.cutoff,
-    layer: values.layer,
-    disabled: values.disabled,
-  };
+  const parallaxAttrs = adminParallaxAttrs(values, activeRenderer);
 
   const fallbackMessage =
     depthSrc !== null
@@ -645,10 +660,11 @@ export function ParallaxViewer({
                 value={values.cutoff}
               />
               <p className="text-[11px] leading-relaxed text-neutral-500">
-                非 image 图层仅 WebGPU 生效（WebGL
-                回退忽略），且为单元素单层效果：foreground
-                为透明前景抠图，需多层叠加才是完整锁屏效果；cutoff 仅非 image 层
-                / WebGPU 生效。
+                非 image 层仅 WebGPU 生效，无 WebGPU / 未就绪自动回退为 image
+                层；foreground 为透明前景抠图（无独立静态回退，本实现会回退到
+                image 层），flat/background
+                为单层分层、完整锁屏效果需多层叠加；cutoff 仅非 image 层 /
+                WebGPU 生效。
               </p>
 
               <div className="flex items-center justify-between gap-3">
