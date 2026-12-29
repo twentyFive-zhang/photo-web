@@ -8,6 +8,7 @@ import type {
 } from "@photo/shared";
 import {
   loginInputSchema,
+  NICKNAME_MAX_LENGTH,
   normalizeInviteCode,
   registerInputSchema,
   verifyInviteInputSchema,
@@ -15,7 +16,7 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { LogIn, Ticket, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,7 @@ import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Redirect } from "@/lib/redirect";
+import { cleanupDifyChatWidget } from "@/lib/use-dify-chat-widget";
 
 function landingPath(user: AuthUser): "/change-password" | "/albums" {
   return user.mustChangePassword ? "/change-password" : "/albums";
@@ -47,6 +49,14 @@ function landingPath(user: AuthUser): "/change-password" | "/albums" {
 export function LoginPage() {
   const { user, isLoading } = useAuth();
   const [mode, setMode] = useState<"login" | "register">("login");
+
+  // 登录页不展示聊天助手：未登录时兜底清理气泡/脚本/配置（ADR 0009），
+  // 登出、登出竞态、会话失效等路径统一在此清理，确保登录页无气泡残留。
+  useEffect(() => {
+    if (!user) {
+      cleanupDifyChatWidget();
+    }
+  }, [user]);
 
   if (isLoading) {
     return (
@@ -282,13 +292,17 @@ function AccountStep({
   onRegistered: (user: AuthUser) => void;
 }) {
   const [serverError, setServerError] = useState<string | null>(null);
-  const form = useForm<Pick<RegisterInput, "username" | "password">>({
+  const form = useForm<
+    Pick<RegisterInput, "username" | "nickname" | "password">
+  >({
     resolver: zodResolver(registerInputSchema.omit({ code: true })),
-    defaultValues: { username: "", password: "" },
+    defaultValues: { username: "", nickname: "", password: "" },
   });
 
   const mutation = useMutation({
-    mutationFn: (values: Pick<RegisterInput, "username" | "password">) =>
+    mutationFn: (
+      values: Pick<RegisterInput, "username" | "nickname" | "password">,
+    ) =>
       apiFetch<AuthUser>("/admin/auth/register", {
         method: "POST",
         body: JSON.stringify({ ...values, code }),
@@ -310,7 +324,8 @@ function AccountStep({
       >
         <p className="text-xs text-neutral-500">
           邀请码 {code} 有效至 {new Date(expiresAt).toLocaleString("zh-CN")}。
-          注册后将为你创建独立空间（用户名即空间名，注册后不可改名）。
+          注册后将为你创建独立空间（用户名即登录账号与空间标识，注册后不可改名；
+          昵称之后可在「个人资料」修改）。
         </p>
         <FormField
           control={form.control}
@@ -324,6 +339,26 @@ function AccountStep({
                   maxLength={20}
                   placeholder="3–20 位字母、数字或下划线"
                   {...field}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name="nickname"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>昵称（可选）</FormLabel>
+              <FormControl>
+                {/* HTML maxLength 按 UTF-16 计数：放宽到 2 倍上限避免截断 emoji，真实 20 码点由 zod 校验 */}
+                <Input
+                  autoComplete="nickname"
+                  maxLength={NICKNAME_MAX_LENGTH * 2}
+                  placeholder="留空则显示用户名"
+                  {...field}
+                  value={field.value ?? ""}
                 />
               </FormControl>
               <FormMessage />

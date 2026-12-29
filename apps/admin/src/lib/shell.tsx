@@ -1,4 +1,8 @@
-import type { PhotoDepth, PhotoParallax } from "@photo/shared";
+import {
+  displayNameOf,
+  type PhotoDepth,
+  type PhotoParallax,
+} from "@photo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -10,6 +14,7 @@ import {
   Settings,
   Star,
   Ticket,
+  UserRound,
   Users,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -18,17 +23,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "./api";
 import { useAuth } from "./auth";
+import { useDifyChatWidget } from "./use-dify-chat-widget";
 
 /**
  * 后台页骨架：顶部导航（按角色显示，ADR 0008）。
  * 超管：专辑 / 照片库 / 精选 / 网盘 / 用户管理 / 站点设置 / 邀请码 / 修改密码；
- * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前用户名 + 退出。
+ * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前显示名（昵称优先，点击进「个人资料」）+ 退出。
+ * 已登录态全局挂载 Dify 悬浮聊天助手（ADR 0009）；登出后由登录页清理。
  */
 export function AdminShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const isSuperAdmin = user?.role === "super_admin";
+  useDifyChatWidget(user);
 
   async function handleLogout() {
     try {
@@ -36,6 +44,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
     } catch {
       // 会话已失效也照常回登录页
     }
+    // 不在这里直接 cleanupDifyChatWidget：登出瞬间 AdminShell 可能因缓存清理
+    // 短暂重挂载并以旧 user 重跑 useDifyChatWidget，提前清理会让它重新注入脚本；
+    // 清理统一交给登录页 effect（user 为空时）在路由落定后执行。
     queryClient.clear();
     toast.success("已退出登录");
     void navigate({ to: "/login" });
@@ -110,7 +121,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
           <div className="flex items-center gap-2 text-sm text-neutral-400">
             {user && (
               <>
-                <span className="text-neutral-300">{user.username}</span>
+                <Link
+                  className="flex items-center gap-1.5 text-neutral-300 hover:text-white"
+                  title={`个人资料（账号 ${user.username}）`}
+                  to="/profile"
+                >
+                  <UserRound size={14} />
+                  {displayNameOf(user.nickname, user.username)}
+                </Link>
                 {isSuperAdmin && <Badge variant="secondary">超管</Badge>}
                 <Button
                   onClick={() => void handleLogout()}
@@ -139,6 +157,7 @@ export interface AlbumPhotoRow {
   caption: string | null;
   tenantId: string;
   ownerUsername: string;
+  ownerNickname: string | null;
   width: number;
   height: number;
   exif: Record<string, unknown> | null;

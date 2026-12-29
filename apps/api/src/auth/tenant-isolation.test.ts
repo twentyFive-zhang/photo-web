@@ -20,6 +20,7 @@ import { InviteService } from "./invite.service.js";
 const ALICE: RequestUser = {
   id: "user-alice",
   username: "alice",
+  nickname: null,
   role: "user",
   mustChangePassword: false,
   tenantId: "t-alice",
@@ -30,6 +31,7 @@ const ALICE: RequestUser = {
 const SUPER: RequestUser = {
   id: "user-admin",
   username: "admin",
+  nickname: null,
   role: "super_admin",
   mustChangePassword: false,
   tenantId: "t-main",
@@ -45,7 +47,11 @@ const storage = {
   deleteIfExists: async () => undefined,
 } as unknown as StorageService;
 
-function albumRow(tenantId: string, tenantName: string) {
+function albumRow(
+  tenantId: string,
+  tenantName: string,
+  tenantNickname: string | null = null,
+) {
   const now = new Date("2026-01-01T00:00:00.000Z");
   return {
     id: `album-${tenantId}`,
@@ -57,7 +63,7 @@ function albumRow(tenantId: string, tenantName: string) {
     visibility: "PUBLIC" as const,
     publishedAt: now,
     tenantId,
-    tenant: { name: tenantName },
+    tenant: { name: tenantName, nickname: tenantNickname },
     coverPhoto: null,
     members: [],
     _count: { members: 0 },
@@ -66,7 +72,12 @@ function albumRow(tenantId: string, tenantName: string) {
   };
 }
 
-function photoRow(tenantId: string, tenantName: string, id = "photo-1") {
+function photoRow(
+  tenantId: string,
+  tenantName: string,
+  id = "photo-1",
+  tenantNickname: string | null = null,
+) {
   const now = new Date("2026-01-01T00:00:00.000Z");
   return {
     id,
@@ -76,7 +87,7 @@ function photoRow(tenantId: string, tenantName: string, id = "photo-1") {
     originalKey: `photos/pub-${id}/original.jpg`,
     sha256: "abc",
     tenantId,
-    tenant: { name: tenantName },
+    tenant: { name: tenantName, nickname: tenantNickname },
     width: 10,
     height: 10,
     exif: null,
@@ -189,7 +200,7 @@ describe("相册跨租户隔离（AlbumService）", () => {
           title: "公开专辑",
           description: null,
           publishedAt: new Date("2026-01-01T00:00:00.000Z"),
-          tenant: { name: "alice" },
+          tenant: { name: "alice", nickname: null },
           members: [],
         }),
       },
@@ -205,6 +216,66 @@ describe("相册跨租户隔离（AlbumService）", () => {
 
     const byShare = await service.getPublicByShareToken("share-t-alice");
     expect(byShare.author).toBe("alice");
+  });
+
+  test("公开接口：author 昵称优先回落用户名，主租户即便有昵称仍为 null（ADR 0008 修订）", async () => {
+    const prisma = {
+      album: {
+        findMany: async () => [
+          albumRow("t-main", "admin", "管理员"),
+          albumRow("t-alice", "alice", "爱丽丝"),
+          albumRow("t-bob", "bob", null),
+        ],
+        findUnique: async () => ({
+          publicId: "pub-t-alice",
+          title: "公开专辑",
+          description: null,
+          publishedAt: new Date("2026-01-01T00:00:00.000Z"),
+          tenant: { name: "alice", nickname: "爱丽丝" },
+          members: [],
+        }),
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    const list = await service.listPublic();
+    expect(list.map((item) => item.author)).toEqual([null, "爱丽丝", "bob"]);
+
+    const detail = await service.getPublic("pub-t-alice");
+    expect(detail.author).toBe("爱丽丝");
+  });
+
+  test("后台专辑/照片输出 ownerNickname（不改变 ownerUsername 与租户名）", async () => {
+    const album = albumRow("t-bob", "bob", "小博");
+    const prisma = {
+      album: {
+        findFirst: async () => album,
+      },
+      albumPhoto: {
+        findMany: async () => [
+          {
+            sortOrder: 0,
+            photo: {
+              ...photoRow("t-bob", "bob", "p-bob", "小博"),
+              albums: [],
+              renditions: [],
+              depth: null,
+              tags: [],
+              memberships: [],
+            },
+          },
+        ],
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    const got = await service.get(SUPER, "album-t-bob");
+    expect(got.ownerUsername).toBe("bob");
+    expect(got.ownerNickname).toBe("小博");
+
+    const [member] = await service.getPhotos(SUPER, "album-t-bob");
+    expect(member.ownerUsername).toBe("bob");
+    expect(member.ownerNickname).toBe("小博");
   });
 });
 
@@ -305,7 +376,21 @@ describe("照片跨租户隔离（PhotoService）", () => {
     // 超管取任意租户照片：where 只有 id
     const superPhoto = await service.get(SUPER, "p-bob");
     expect(superPhoto.ownerUsername).toBe("alice");
+    expect(superPhoto.ownerNickname).toBeNull();
     expect(whereSeen[4]).toEqual({ id: "p-bob" });
+  });
+
+  test("照片 ownerNickname：设置昵称时返回昵称，用户名保持不变", async () => {
+    const prisma = {
+      photo: {
+        findFirst: async () => photoRow("t-bob", "bob", "p-bob", "小博"),
+      },
+    };
+    const service = makeService(prisma);
+
+    const photo = await service.get(SUPER, "p-bob");
+    expect(photo.ownerUsername).toBe("bob");
+    expect(photo.ownerNickname).toBe("小博");
   });
 
   test("批量删除：只作用于当前用户可见范围（普通用户 WHERE 带 tenantId）", async () => {
@@ -516,6 +601,55 @@ describe("邀请码租户隔离（InviteService）", () => {
     await service.list(SUPER);
     expect(wheres[0]).toEqual({ createdById: "user-alice" });
     expect(wheres[1]).toEqual({});
+  });
+
+  test("邀请码输出创建人/使用人昵称（null = 未设置）", async () => {
+    const now = new Date("2026-01-01T00:00:00.000Z");
+    const prisma = {
+      inviteCode: {
+        findMany: async () => [
+          {
+            id: "invite-1",
+            code: "ABCD1234",
+            createdById: "user-alice",
+            usedById: "user-bob",
+            usedAt: now,
+            revokedAt: null,
+            expiresAt: new Date("2026-01-08T00:00:00.000Z"),
+            createdAt: now,
+            createdBy: {
+              username: "alice",
+              tenant: { nickname: "爱丽丝" },
+            },
+            usedBy: { username: "bob", tenant: { nickname: null } },
+          },
+          {
+            id: "invite-2",
+            code: "EFGH5678",
+            createdById: "user-alice",
+            usedById: null,
+            usedAt: null,
+            revokedAt: null,
+            expiresAt: new Date("2026-01-08T00:00:00.000Z"),
+            createdAt: now,
+            createdBy: {
+              username: "alice",
+              tenant: { nickname: null },
+            },
+            usedBy: null,
+          },
+        ],
+      },
+    } as unknown as PrismaService;
+    const service = new InviteService(prisma);
+
+    const [used, unused] = await service.list(SUPER);
+    expect(used.createdByUsername).toBe("alice");
+    expect(used.createdByNickname).toBe("爱丽丝");
+    expect(used.usedByUsername).toBe("bob");
+    expect(used.usedByNickname).toBeNull();
+    expect(unused.createdByNickname).toBeNull();
+    expect(unused.usedByNickname).toBeNull();
   });
 });
 

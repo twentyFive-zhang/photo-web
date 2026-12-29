@@ -63,7 +63,7 @@ interface PhotoRow {
   originalKey: string;
   sha256: string;
   tenantId: string;
-  tenant: { name: string };
+  tenant: { name: string; nickname: string | null };
   width: number;
   height: number;
   exif: unknown;
@@ -85,7 +85,7 @@ function makePhotoRow(overrides: Partial<PhotoRow> = {}): PhotoRow {
     originalKey: "photos/pub-1/original.jpg",
     sha256: "sha-1",
     tenantId: "tenant-main",
-    tenant: { name: "admin" },
+    tenant: { name: "admin", nickname: null },
     width: 1600,
     height: 1067,
     exif: null,
@@ -115,6 +115,7 @@ interface FindUniqueArgs {
 const TEST_USER: AuthUser = {
   id: "user-1",
   username: "admin",
+  nickname: null,
   role: "super_admin",
   mustChangePassword: false,
   tenantId: "tenant-main",
@@ -701,7 +702,7 @@ describe("AlbumService / FeaturedService 输出 parallax", () => {
   test("toPublicAlbum（经 getPublic）：每张照片含 parallax 且恒为 12 键对象", async () => {
     const albumRow = {
       publicId: "album-1",
-      tenant: { name: "admin" },
+      tenant: { name: "admin", nickname: null },
       title: "测试专辑",
       description: null,
       publishedAt: new Date("2026-01-01T00:00:00.000Z"),

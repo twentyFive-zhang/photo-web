@@ -1,10 +1,11 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import type {
-  Album,
-  BatchRebuildDepthInput,
-  BatchRebuildDepthResult,
-  PhotoDepth,
-  ResolvedPhotoParallax,
+import {
+  type Album,
+  type BatchRebuildDepthInput,
+  type BatchRebuildDepthResult,
+  displayNameOf,
+  type PhotoDepth,
+  type ResolvedPhotoParallax,
 } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
@@ -465,7 +466,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                   {" "}
                   · 所有者：
                   <span className="text-neutral-300">
-                    {album.ownerUsername}
+                    {displayNameOf(album.ownerNickname, album.ownerUsername)}
                   </span>
                 </>
               )}
@@ -862,7 +863,9 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               <div className="absolute top-2 right-2 flex flex-col items-end gap-1">
                 {isCover && <Badge variant="secondary">封面</Badge>}
                 {isSuperAdmin && !isCover && (
-                  <Badge variant="secondary">{photo.ownerUsername}</Badge>
+                  <Badge title={photo.ownerUsername} variant="secondary">
+                    {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
+                  </Badge>
                 )}
                 <DepthBadge depth={photo.depth} />
               </div>

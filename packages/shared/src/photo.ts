@@ -249,6 +249,8 @@ export const photoSchema = z.object({
   tenantId: z.string(),
   /** 归属租户名（= 所有者用户名；超管视图展示所有者标识用）。 */
   ownerUsername: z.string(),
+  /** 归属租户昵称（ADR 0008 修订；null 表示未设置，展示回落用户名）。 */
+  ownerNickname: z.string().nullable(),
   /** 深度图预计算状态（未入队/历史照片为 null）。 */
   depth: photoDepthSchema.nullable(),
   /** 视差可调参数（后台视图恒为对象，值可为 null = 组件默认）。 */

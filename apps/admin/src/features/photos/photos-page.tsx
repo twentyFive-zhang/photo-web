@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { Photo, UserSummary } from "@photo/shared";
+import { displayNameOf, type Photo, type UserSummary } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { Images, Pencil, Search, Trash2 } from "lucide-react";
@@ -106,7 +106,8 @@ export function PhotosPage() {
       (photo) =>
         (photo.title ?? "").toLowerCase().includes(kw) ||
         photo.publicId.toLowerCase().includes(kw) ||
-        photo.ownerUsername.toLowerCase().includes(kw),
+        photo.ownerUsername.toLowerCase().includes(kw) ||
+        (photo.ownerNickname ?? "").toLowerCase().includes(kw),
     );
   }, [photosQuery.data, keyword]);
 
@@ -156,7 +157,9 @@ export function PhotosPage() {
                 <SelectItem value={ALL_TENANTS}>全部租户</SelectItem>
                 {tenants.map((item) => (
                   <SelectItem key={item.tenantId} value={item.tenantId}>
-                    {item.username}
+                    {item.nickname
+                      ? `${item.nickname}（${item.username}）`
+                      : item.username}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -167,7 +170,10 @@ export function PhotosPage() {
         {selectedTenant && (
           <p className="text-sm text-neutral-400">
             当前筛选：租户{" "}
-            <span className="text-neutral-200">{selectedTenant.username}</span>
+            <span className="text-neutral-200">
+              {displayNameOf(selectedTenant.nickname, selectedTenant.username)}
+              {selectedTenant.nickname && `（${selectedTenant.username}）`}
+            </span>
           </p>
         )}
 
@@ -196,8 +202,12 @@ export function PhotosPage() {
                     无预览
                   </div>
                 )}
-                <Badge className="absolute top-2 left-2" variant="secondary">
-                  {photo.ownerUsername}
+                <Badge
+                  className="absolute top-2 left-2"
+                  title={photo.ownerUsername}
+                  variant="secondary"
+                >
+                  {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
                 </Badge>
                 <div className="space-y-1 border-t border-neutral-800 p-2">
                   <p className="truncate text-sm text-neutral-200">
@@ -258,7 +268,7 @@ export function PhotosPage() {
           <ConfirmDialog
             danger
             confirmText="删除"
-            description={`将删除这张照片（所有者 ${deleteTarget.ownerUsername}）的站内索引，网盘文件原地保留并回到待导入清单。`}
+            description={`将删除这张照片（所有者 ${displayNameOf(deleteTarget.ownerNickname, deleteTarget.ownerUsername)}）的站内索引，网盘文件原地保留并回到待导入清单。`}
             onConfirm={() => deleteMutation.mutateAsync(deleteTarget.id)}
             onOpenChange={(open) => {
               if (!open) setDeleteTarget(null);
@@ -328,7 +338,7 @@ function PhotoEditDialog({
           <DialogTitle>
             编辑照片 <span className="text-neutral-500">{photo.publicId}</span>
             <span className="ml-2 text-xs text-neutral-500">
-              所有者 {photo.ownerUsername}
+              所有者 {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
             </span>
           </DialogTitle>
         </DialogHeader>
