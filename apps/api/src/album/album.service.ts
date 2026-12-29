@@ -488,8 +488,7 @@ export class AlbumService {
         width: number;
         height: number;
         exif: unknown;
-        parallaxStrength: number | null;
-        parallaxFocusDepth: number | null;
+        parallax: unknown;
         renditions: {
           variant: "THUMB" | "DISPLAY";
           format: "WEBP" | "JPEG";
