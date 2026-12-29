@@ -3,7 +3,6 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
-  Navigate,
   Outlet,
   RouterProvider,
   useLocation,
@@ -22,6 +21,7 @@ import { PhotosPage } from "./features/photos/photos-page";
 import { SettingsPage } from "./features/settings/settings-page";
 import { UsersPage } from "./features/users/users-page";
 import { AuthProvider, useAuth } from "./lib/auth";
+import { normalizePath, Redirect } from "./lib/redirect";
 import "./index.css";
 
 const queryClient = new QueryClient();
@@ -39,10 +39,13 @@ function RequireAuth({ children }: { children: ReactNode }) {
     );
   }
   if (!user) {
-    return <Navigate replace to="/login" />;
+    return <Redirect to="/login" />;
   }
-  if (user.mustChangePassword && location.pathname !== "/change-password") {
-    return <Navigate replace to="/change-password" />;
+  if (
+    user.mustChangePassword &&
+    normalizePath(location.pathname) !== normalizePath("/change-password")
+  ) {
+    return <Redirect to="/change-password" />;
   }
   return <>{children}</>;
 }
@@ -51,7 +54,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 function RequireSuperAdmin({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   if (user?.role !== "super_admin") {
-    return <Navigate replace to="/albums" />;
+    return <Redirect to="/albums" />;
   }
   return <>{children}</>;
 }
@@ -62,13 +65,13 @@ const rootRoute = createRootRoute({
       <Outlet />
     </AuthProvider>
   ),
-  notFoundComponent: () => <Navigate replace to="/albums" />,
+  notFoundComponent: () => <Redirect to="/albums" />,
 });
 
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  component: () => <Navigate replace to="/albums" />,
+  component: () => <Redirect to="/albums" />,
 });
 
 const loginRoute = createRoute({
