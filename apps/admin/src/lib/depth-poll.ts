@@ -3,7 +3,7 @@ import {
   ACTIVE_POLL_INTERVAL_MS,
   POLL_FAILURE_THRESHOLD,
   PROBE_INTERVAL_MS,
-} from "./import-poll";
+} from "../features/albums/import-poll";
 
 /** 专辑深度图进度汇总（depth=null 计为未生成）。 */
 export interface DepthSummary {

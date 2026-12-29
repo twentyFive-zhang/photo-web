@@ -36,13 +36,18 @@ export const albumSchema = z.object({
 export type Album = z.infer<typeof albumSchema>;
 
 export const createAlbumInputSchema = z.object({
-  title: z.string().min(1, "标题不能为空").max(200, "标题最长 200 字"),
+  title: z.string().trim().min(1, "标题不能为空").max(200, "标题最长 200 字"),
   description: z.string().max(2000, "描述最长 2000 字").optional(),
 });
 export type CreateAlbumInput = z.infer<typeof createAlbumInputSchema>;
 
 export const updateAlbumInputSchema = z.object({
-  title: z.string().min(1).max(200).optional(),
+  title: z
+    .string()
+    .trim()
+    .min(1, "标题不能为空")
+    .max(200, "标题最长 200 字")
+    .optional(),
   description: z.string().max(2000).nullable().optional(),
   /** 显式设置封面；null 表示清除手动封面（回落到成员排序第一张）。 */
   coverPhotoId: z.string().nullable().optional(),

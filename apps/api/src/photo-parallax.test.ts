@@ -21,8 +21,8 @@ import { toPhotoParallax } from "./parallax/parallax.mapper.js";
 import { PhotoService } from "./photo/photo.service.js";
 
 /**
- * 照片视差参数（JIANGLIUER-528 M3.2）：12 项 schema 校验、稀疏 JSONB 存储 helpers、
- * resolvePhotoParallax 默认值与各 service 的 JSONB 映射。
+ * 照片视差参数（JIANGLIUER-528 M3.2 / JIANGLIUER-545 M5）：14 项 schema 校验、
+ * 稀疏 JSONB 存储 helpers、resolvePhotoParallax 默认值与各 service 的 JSONB 映射。
  */
 
 const FULL_NULL_PARALLAX: PhotoParallax = {
@@ -38,6 +38,8 @@ const FULL_NULL_PARALLAX: PhotoParallax = {
   focusBlur: null,
   focusBlurOn: null,
   disabled: null,
+  cutoff: null,
+  layer: null,
 };
 
 function fullParallax(values: Partial<PhotoParallax> = {}): PhotoParallax {
@@ -57,6 +59,8 @@ const ALL_PARAMS = {
   focusBlur: 0.4,
   focusBlurOn: "hover",
   disabled: false,
+  cutoff: 0.35,
+  layer: "foreground",
 } as const;
 
 interface PhotoRow {
@@ -173,7 +177,7 @@ function makePhotoService() {
 }
 
 describe("updatePhotoInputSchema parallax 校验", () => {
-  test("12 键边界值全部接受", () => {
+  test("14 键边界值全部接受", () => {
     expect(
       updatePhotoInputSchema.safeParse({
         parallax: {
@@ -189,6 +193,8 @@ describe("updatePhotoInputSchema parallax 校验", () => {
           focusBlur: 0,
           focusBlurOn: "hover",
           disabled: false,
+          cutoff: 0,
+          layer: "image",
         },
       }).success,
     ).toBe(true);
@@ -207,6 +213,8 @@ describe("updatePhotoInputSchema parallax 校验", () => {
           focusBlur: 1,
           focusBlurOn: "always",
           disabled: true,
+          cutoff: 1,
+          layer: "background",
         },
       }).success,
     ).toBe(true);
@@ -267,6 +275,36 @@ describe("updatePhotoInputSchema parallax 校验", () => {
     ).toBe(false);
   });
 
+  test("cutoff 接受 0–1 边界（含 null），越界拒绝并带范围消息", () => {
+    for (const cutoff of [0, 0.6, 1, null]) {
+      expect(
+        updatePhotoInputSchema.safeParse({ parallax: { cutoff } }).success,
+      ).toBe(true);
+    }
+    for (const cutoff of [-0.01, 1.01, 2]) {
+      const result = updatePhotoInputSchema.safeParse({
+        parallax: { cutoff },
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues[0]?.message).toBe("cutoff 范围 0–1");
+      }
+    }
+  });
+
+  test("layer 仅接受 image/foreground/flat/background 或 null，非法枚举拒绝", () => {
+    for (const layer of ["image", "foreground", "flat", "background", null]) {
+      expect(
+        updatePhotoInputSchema.safeParse({ parallax: { layer } }).success,
+      ).toBe(true);
+    }
+    for (const layer of ["mask", "IMAGE", "", "foreground background", 1]) {
+      expect(
+        updatePhotoInputSchema.safeParse({ parallax: { layer } }).success,
+      ).toBe(false);
+    }
+  });
+
   test("undefined / null / 单键 / 键值 null 语义均接受", () => {
     expect(updatePhotoInputSchema.parse({}).parallax).toBeUndefined();
     expect(
@@ -302,6 +340,8 @@ describe("updatePhotoInputSchema parallax 校验", () => {
       { patch: { multiplierY: -2.01 }, message: "multiplierY 范围 -2–2" },
       { patch: { focusBlur: 1.01 }, message: "focusBlur 范围 0–1" },
       { patch: { focusBlur: -0.01 }, message: "focusBlur 范围 0–1" },
+      { patch: { cutoff: 1.01 }, message: "cutoff 范围 0–1" },
+      { patch: { cutoff: -0.01 }, message: "cutoff 范围 0–1" },
     ];
     for (const { patch, message } of cases) {
       const result = updatePhotoInputSchema.safeParse({ parallax: patch });
@@ -358,6 +398,24 @@ describe("parseStoredParallax / mergeStoredParallax", () => {
         extra: "ignored",
       }),
     ).toEqual({ disabled: false, multiplierX: 0, focusBlur: 0 });
+  });
+
+  test("parseStoredParallax：cutoff/layer 合法保留，越界/非法枚举丢弃", () => {
+    expect(
+      parseStoredParallax({ cutoff: 0, layer: "foreground", strength: 0.2 }),
+    ).toEqual({ cutoff: 0, layer: "foreground", strength: 0.2 });
+    expect(parseStoredParallax({ cutoff: 1, layer: "background" })).toEqual({
+      cutoff: 1,
+      layer: "background",
+    });
+    expect(parseStoredParallax({ cutoff: 1.2, layer: "mask" })).toEqual({});
+    expect(
+      parseStoredParallax({
+        cutoff: -0.1,
+        layer: "foreground",
+        strength: 0.4,
+      }),
+    ).toEqual({ layer: "foreground" });
   });
 
   test("mergeStoredParallax：patch null → null（全部恢复默认）", () => {
@@ -447,7 +505,22 @@ describe("resolvePhotoParallax", () => {
       focusBlur: 0,
       focusBlurOn: "always",
       disabled: false,
+      cutoff: 0.6,
+      layer: "image",
     });
+    expect(Object.keys(DEFAULT_PARALLAX_PARAMS)).toHaveLength(14);
+  });
+
+  test("旧存储缺 cutoff/layer：parseStoredParallax 后 resolve 回落默认 0.6 / image", () => {
+    const legacy = parseStoredParallax({ strength: 0.1, idle: "none" });
+    expect(resolvePhotoParallax(legacy)).toEqual({
+      ...DEFAULT_PARALLAX_PARAMS,
+      strength: 0.1,
+      idle: "none",
+    });
+    expect(resolvePhotoParallax({ cutoff: null, layer: null })).toEqual(
+      DEFAULT_PARALLAX_PARAMS,
+    );
   });
 
   test("逐键 ?? 合并：null 走默认，显式值覆盖", () => {
@@ -456,8 +529,16 @@ describe("resolvePhotoParallax", () => {
         ...fullParallax(),
         idle: "none",
         smoothing: 300,
+        cutoff: 0.3,
+        layer: "flat",
       }),
-    ).toEqual({ ...DEFAULT_PARALLAX_PARAMS, idle: "none", smoothing: 300 });
+    ).toEqual({
+      ...DEFAULT_PARALLAX_PARAMS,
+      idle: "none",
+      smoothing: 300,
+      cutoff: 0.3,
+      layer: "flat",
+    });
     expect(resolvePhotoParallax({ idle: null })).toEqual(
       DEFAULT_PARALLAX_PARAMS,
     );
@@ -472,8 +553,10 @@ describe("resolvePhotoParallax", () => {
       multiplierY: 0,
       focusBlur: 0,
       disabled: false,
+      cutoff: 0,
       trigger: "hover gyro",
       idle: "none",
+      layer: "foreground",
     });
     expect(resolved).toEqual({
       ...DEFAULT_PARALLAX_PARAMS,
@@ -484,18 +567,21 @@ describe("resolvePhotoParallax", () => {
       multiplierY: 0,
       focusBlur: 0,
       disabled: false,
+      cutoff: 0,
       trigger: "hover gyro",
       idle: "none",
+      layer: "foreground",
     });
     expect(resolved.disabled).toBe(false);
     expect(resolved.focusBlur).toBe(0);
+    expect(resolved.cutoff).toBe(0);
   });
 });
 
 describe("toPhotoParallax", () => {
-  test("12 键全输出：stored 缺省 → 全 null", () => {
+  test("14 键全输出：stored 缺省 → 全 null", () => {
     expect(toPhotoParallax({ parallax: null })).toEqual(FULL_NULL_PARALLAX);
-    expect(Object.keys(toPhotoParallax({ parallax: null }))).toHaveLength(12);
+    expect(Object.keys(toPhotoParallax({ parallax: null }))).toHaveLength(14);
   });
 
   test("稀疏 JSONB 映射到对应键，其余 null（VXEfni 旧值保留）", () => {
@@ -526,8 +612,19 @@ describe("toPhotoParallax", () => {
     );
   });
 
-  test("全 12 键读写", () => {
+  test("全 14 键读写", () => {
     expect(toPhotoParallax({ parallax: ALL_PARAMS })).toEqual(ALL_PARAMS);
+  });
+
+  test("cutoff / layer 映射：0 值保留，非法存储回退 null", () => {
+    expect(
+      toPhotoParallax({
+        parallax: { cutoff: 0, layer: "background", strength: 0.2 },
+      }),
+    ).toEqual(fullParallax({ cutoff: 0, layer: "background", strength: 0.2 }));
+    expect(
+      toPhotoParallax({ parallax: { cutoff: 1.5, layer: "mask" } }),
+    ).toEqual(FULL_NULL_PARALLAX);
   });
 
   test("非法存储（非对象 / 越界 / 非法枚举）回退全 null", () => {
@@ -537,6 +634,12 @@ describe("toPhotoParallax", () => {
       FULL_NULL_PARALLAX,
     );
     expect(toPhotoParallax({ parallax: { idle: "auto" } })).toEqual(
+      FULL_NULL_PARALLAX,
+    );
+    expect(toPhotoParallax({ parallax: { cutoff: -0.01 } })).toEqual(
+      FULL_NULL_PARALLAX,
+    );
+    expect(toPhotoParallax({ parallax: { layer: "IMAGE" } })).toEqual(
       FULL_NULL_PARALLAX,
     );
   });
@@ -550,6 +653,11 @@ describe("toPhotoParallax", () => {
         parallax: { strength: 0.2, idle: "auto", disabled: false },
       }),
     ).toEqual(fullParallax({ strength: 0.2, disabled: false }));
+    expect(
+      toPhotoParallax({
+        parallax: { cutoff: 2, layer: "flat", strength: 0.2 },
+      }),
+    ).toEqual(fullParallax({ layer: "flat", strength: 0.2 }));
   });
 });
 
@@ -657,6 +765,22 @@ describe("PhotoService.update parallax JSONB 映射", () => {
     );
   });
 
+  test("cutoff / layer 写入：0 值保留，旧存储缺省其余键输出 null", async () => {
+    const { service, updates, rows } = makePhotoService();
+    rows.set("photo-1", makePhotoRow({ parallax: { strength: 0.1 } }));
+
+    const photo = await service.update(TEST_USER, "photo-1", {
+      parallax: { cutoff: 0, layer: "foreground" },
+    });
+
+    expect(updates[0].data).toStrictEqual({
+      parallax: { strength: 0.1, cutoff: 0, layer: "foreground" },
+    });
+    expect(photo.parallax).toEqual(
+      fullParallax({ strength: 0.1, cutoff: 0, layer: "foreground" }),
+    );
+  });
+
   test("省略 parallax：不写 parallax，也不额外查询，既有值保留", async () => {
     const { service, updates, rows, findUniqueCalls } = makePhotoService();
     rows.set(
@@ -687,7 +811,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
     expect(updates).toHaveLength(0);
   });
 
-  test("get 输出恒带 12 键 parallax 对象", async () => {
+  test("get 输出恒带 14 键 parallax 对象", async () => {
     const { service, rows } = makePhotoService();
     rows.set(
       "photo-1",
@@ -699,11 +823,12 @@ describe("PhotoService.update parallax JSONB 映射", () => {
     expect(photo.parallax).toEqual(
       fullParallax({ strength: 0.25, focusDepth: 0.75 }),
     );
+    expect(Object.keys(photo.parallax)).toHaveLength(14);
   });
 });
 
 describe("AlbumService / FeaturedService 输出 parallax", () => {
-  test("toPublicAlbum（经 getPublic）：每张照片含 parallax 且恒为 12 键对象", async () => {
+  test("toPublicAlbum（经 getPublic）：每张照片含 parallax 且恒为 14 键对象", async () => {
     const albumRow = {
       publicId: "album-1",
       tenant: { name: "admin", nickname: null },
@@ -757,10 +882,12 @@ describe("AlbumService / FeaturedService 输出 parallax", () => {
     expect(album.photos[0].parallax).toEqual(
       fullParallax({ strength: 0.15, focusDepth: 0.4 }),
     );
+    expect(Object.keys(album.photos[0].parallax)).toHaveLength(14);
     expect(album.photos[0].depthUrl).toBe(
       "https://cdn.example/photos/pub-1/depth.png",
     );
     expect(album.photos[1].parallax).toEqual(FULL_NULL_PARALLAX);
+    expect(Object.keys(album.photos[1].parallax)).toHaveLength(14);
   });
 
   test("后台 getPhotos 行映射含 parallax", async () => {

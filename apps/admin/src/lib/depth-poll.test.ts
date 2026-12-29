@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { DepthStatus } from "@photo/shared";
 import {
+  ACTIVE_POLL_INTERVAL_MS,
+  PROBE_INTERVAL_MS,
+} from "../features/albums/import-poll";
+import {
   createDepthPollTimer,
   type DepthPhotoLike,
   hasActiveDepth,
   nextDepthPollInterval,
   summarizeDepths,
 } from "./depth-poll";
-import { ACTIVE_POLL_INTERVAL_MS, PROBE_INTERVAL_MS } from "./import-poll";
 
 /**
  * 专辑深度图进度轮询单测（JIANGLIUER-528 M4）：

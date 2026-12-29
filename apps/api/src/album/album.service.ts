@@ -196,26 +196,37 @@ export class AlbumService {
       }
     }
 
-    const album = await this.prisma.album.update({
-      where: { id },
-      data: {
-        ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.description !== undefined
-          ? { description: input.description }
-          : {}),
-        ...(input.coverPhotoId !== undefined
-          ? { coverPhotoId: input.coverPhotoId }
-          : {}),
-        ...(input.visibility !== undefined
-          ? { visibility: input.visibility }
-          : {}),
-        // 首次公开时记录发布时间；之后再切换不覆盖
-        ...(input.visibility === "PUBLIC" && !existing.publishedAt
-          ? { publishedAt: new Date() }
-          : {}),
-      },
-      include: albumInclude,
-    });
+    let album: AlbumWithCover;
+    try {
+      album = await this.prisma.album.update({
+        where: { id },
+        data: {
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.description !== undefined
+            ? { description: input.description }
+            : {}),
+          ...(input.coverPhotoId !== undefined
+            ? { coverPhotoId: input.coverPhotoId }
+            : {}),
+          ...(input.visibility !== undefined
+            ? { visibility: input.visibility }
+            : {}),
+          // 首次公开时记录发布时间；之后再切换不覆盖
+          ...(input.visibility === "PUBLIC" && !existing.publishedAt
+            ? { publishedAt: new Date() }
+            : {}),
+        },
+        include: albumInclude,
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2025"
+      ) {
+        throw new NotFoundException("专辑不存在");
+      }
+      throw error;
+    }
     return toAlbum(album);
   }
 

@@ -133,6 +133,15 @@ const parallaxTriggerTargetSchema = z.enum(["self", "document"]);
 const parallaxIdleSchema = z.enum(["none", "sway"]);
 const parallaxZoomSchema = z.enum(["auto", "fixed", "none"]);
 const parallaxFocusBlurOnSchema = z.enum(["always", "hover"]);
+const parallaxLayerSchema = z.enum([
+  "image",
+  "foreground",
+  "flat",
+  "background",
+]);
+export type ParallaxLayer = z.infer<typeof parallaxLayerSchema>;
+/** `<img-auto-parallax>` 实际生效的渲染后端（data-renderer / stats.renderer）。 */
+export type ParallaxActiveRenderer = "webgpu" | "webgl" | "static";
 
 /** 照片视差可调参数（null = 取应用默认 DEFAULT_PARALLAX_PARAMS）。 */
 export const photoParallaxSchema = z.object({
@@ -148,10 +157,12 @@ export const photoParallaxSchema = z.object({
   focusBlur: z.number().nullable(),
   focusBlurOn: parallaxFocusBlurOnSchema.nullable(),
   disabled: z.boolean().nullable(),
+  cutoff: z.number().min(0).max(1).nullable().optional(),
+  layer: parallaxLayerSchema.nullable().optional(),
 });
 export type PhotoParallax = z.infer<typeof photoParallaxSchema>;
 
-/** PATCH 内部形状：12 键全部可选可 null（值域校验带范围提示）。 */
+/** PATCH 内部形状：14 键全部可选可 null（值域校验带范围提示）。 */
 export const photoParallaxUpdateSchema = z.object({
   strength: z
     .number()
@@ -195,12 +206,19 @@ export const photoParallaxUpdateSchema = z.object({
     .optional(),
   focusBlurOn: parallaxFocusBlurOnSchema.nullable().optional(),
   disabled: z.boolean().nullable().optional(),
+  cutoff: z
+    .number()
+    .min(0, "cutoff 范围 0–1")
+    .max(1, "cutoff 范围 0–1")
+    .nullable()
+    .optional(),
+  layer: parallaxLayerSchema.nullable().optional(),
 });
 export type PhotoParallaxUpdate = z.infer<typeof photoParallaxUpdateSchema>;
 
-/** 逐键取默认值后的 12 项实际生效参数。 */
+/** 逐键取默认值后的 14 项实际生效参数。 */
 export type ResolvedPhotoParallax = {
-  [K in keyof PhotoParallax]: NonNullable<PhotoParallax[K]>;
+  [K in keyof PhotoParallax]-?: NonNullable<PhotoParallax[K]>;
 };
 
 /** 应用默认（组件 0.3.3 DEFAULTS；用户指定 idle 默认 sway）。 */
@@ -217,6 +235,8 @@ export const DEFAULT_PARALLAX_PARAMS: ResolvedPhotoParallax = {
   focusBlur: 0,
   focusBlurOn: "always",
   disabled: false,
+  cutoff: 0.6,
+  layer: "image",
 };
 
 /** 稀疏参数逐键 `??` 合并默认值（0 / false 是合法值，不能用 `||`）。 */
@@ -237,7 +257,46 @@ export function resolvePhotoParallax(
     focusBlur: params?.focusBlur ?? DEFAULT_PARALLAX_PARAMS.focusBlur,
     focusBlurOn: params?.focusBlurOn ?? DEFAULT_PARALLAX_PARAMS.focusBlurOn,
     disabled: params?.disabled ?? DEFAULT_PARALLAX_PARAMS.disabled,
+    cutoff: params?.cutoff ?? 0.6,
+    layer: params?.layer ?? "image",
   };
+}
+
+/**
+ * 非 image 图层仅在 WebGPU 实际就绪且未禁用时生效；无 WebGPU / WebGL 回退 /
+ * 未就绪 / disabled / foreground 无独立静态回退时一律回退 image 层，保证照片正常显示。
+ */
+export function effectiveParallaxLayer(
+  desired: ParallaxLayer | null | undefined,
+  activeRenderer: ParallaxActiveRenderer | null | undefined,
+  disabled = false,
+): ParallaxLayer {
+  const layer = desired ?? "image";
+  if (disabled || layer === "image") {
+    return "image";
+  }
+  return activeRenderer === "webgpu" ? layer : "image";
+}
+
+/**
+ * 从组件 data-state 与 data-renderer（或 stats.renderer）判定当前渲染后端；
+ * 非 ready（loading/static/error/unsupported）或禁用时均回落 static。
+ */
+export function parallaxActiveRenderer(
+  state: string | null | undefined,
+  renderer: string | null | undefined,
+  disabled = false,
+): ParallaxActiveRenderer {
+  if (disabled || state !== "ready") {
+    return "static";
+  }
+  if (renderer === "webgpu") {
+    return "webgpu";
+  }
+  if (renderer === "webgl") {
+    return "webgl";
+  }
+  return "static";
 }
 
 /** 解析 DB JSONB 稀疏参数：非对象 → {}；逐键校验，合法键保留，非法 / 未知键丢弃。 */
