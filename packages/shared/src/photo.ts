@@ -48,6 +48,65 @@ export const photoDepthSchema = z.object({
 });
 export type PhotoDepth = z.infer<typeof photoDepthSchema>;
 
+/** 深度图存量统计（按状态计数 + READY 产物总字节）。 */
+export const parallaxDepthStatsSchema = z.object({
+  total: z.number().int().min(0),
+  queued: z.number().int().min(0),
+  processing: z.number().int().min(0),
+  ready: z.number().int().min(0),
+  failed: z.number().int().min(0),
+  bytes: z.number().int().min(0),
+});
+export type ParallaxDepthStats = z.infer<typeof parallaxDepthStatsSchema>;
+
+/** 深度任务队列实时计数（队列不可用时整体为 null）。 */
+export const parallaxQueueStatsSchema = z.object({
+  waiting: z.number().int().min(0),
+  active: z.number().int().min(0),
+  delayed: z.number().int().min(0),
+  failed: z.number().int().min(0),
+});
+export type ParallaxQueueStats = z.infer<typeof parallaxQueueStatsSchema>;
+
+/** 单次深度任务执行记录（内存环形缓冲窗口内的一项）。 */
+export const parallaxRecentJobSchema = z.object({
+  at: z.string(),
+  photoId: z.string(),
+  ok: z.boolean(),
+  durationMs: z.number().int().min(0),
+  error: z.string().nullable(),
+});
+export type ParallaxRecentJob = z.infer<typeof parallaxRecentJobSchema>;
+
+/** 深度任务可观测性汇总（GET /api/admin/photos/parallax/stats）。 */
+export const parallaxStatsSchema = z.object({
+  depth: parallaxDepthStatsSchema,
+  /** 队列不可用（Redis 离线/超时）时为 null，其余统计照常返回。 */
+  queue: parallaxQueueStatsSchema.nullable(),
+  recent: z.object({
+    /** 环形缓冲窗口大小（最近 N 次执行尝试，重启清零）。 */
+    window: z.number().int().min(0),
+    total: z.number().int().min(0),
+    succeeded: z.number().int().min(0),
+    failed: z.number().int().min(0),
+    /** 成功率 0..1；无执行记录为 null。 */
+    successRate: z.number().min(0).max(1).nullable(),
+    /** 仅成功执行的均值（ms，四舍五入）；无成功记录为 null。 */
+    avgDurationMs: z.number().int().min(0).nullable(),
+    /** 仅成功执行的 nearest-rank P95（ms，四舍五入）；无成功记录为 null。 */
+    p95DurationMs: z.number().int().min(0).nullable(),
+    /** 最近一次失败（无失败为 null）。 */
+    lastFailure: z
+      .object({
+        at: z.string(),
+        photoId: z.string(),
+        error: z.string(),
+      })
+      .nullable(),
+  }),
+});
+export type ParallaxStats = z.infer<typeof parallaxStatsSchema>;
+
 /** 触发方式词序（规范顺序：hover → gyro → scroll；全不选 = auto）。 */
 const PARALLAX_TRIGGER_MODES = ["hover", "gyro", "scroll"] as const;
 

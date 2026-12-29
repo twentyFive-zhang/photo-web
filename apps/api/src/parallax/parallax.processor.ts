@@ -21,9 +21,10 @@ import { ParallaxInferenceService } from "./parallax-inference.service.js";
 
 /**
  * 深度图预计算 worker（queue parallax-depth，concurrency 1）：
- * revision 校验 → PROCESSING → 读 DISPLAY WebP → sharp 转 PNG → 推理线程生成
- * 深度图 PNG → 落存储 photos/{publicId}/depth.png → markReady（带 revision 条件）。
- * 过代任务直接 stale-skip；中间 attempt 失败只记 error 文案，重试耗尽才写 FAILED。
+ * revision 校验 → 中间态 PROCESSING 抢占 → 读 DISPLAY WebP → sharp 转 PNG → 推理线程生成
+ * 深度图 PNG → 落存储 photos/{publicId}/depth.png → markReady（带 revision/状态条件）。
+ * 过代任务直接 stale-skip；同代已 READY/FAILED 的记录跳过不覆盖；中间 attempt 失败只记
+ * error 文案，重试耗尽才写 FAILED；成功/失败均记录耗时到内存指标并打日志。
  */
 @Processor(PARALLAX_QUEUE, { concurrency: 1 })
 export class ParallaxProcessor extends WorkerHost {
@@ -40,6 +41,7 @@ export class ParallaxProcessor extends WorkerHost {
 
   async process(job: Job<DepthJobPayload>): Promise<void> {
     const { photoId, revision } = job.data;
+    const startedAt = performance.now();
     try {
       const photo = await this.prisma.photo.findUnique({
         where: { id: photoId },
@@ -57,12 +59,16 @@ export class ParallaxProcessor extends WorkerHost {
       }
 
       const processing = await this.prisma.photoDepth.updateMany({
-        where: { photoId, revision },
+        where: {
+          photoId,
+          revision,
+          status: { in: ["QUEUED", "PROCESSING"] },
+        },
         data: { status: "PROCESSING", error: null },
       });
       if (processing.count !== 1) {
         this.logger.log(
-          `深度记录已过代或已删除，跳过（${photoId} r${revision}）`,
+          `深度记录已过代、已终态或已删除，跳过（${photoId} r${revision}）`,
         );
         return;
       }
@@ -74,18 +80,28 @@ export class ParallaxProcessor extends WorkerHost {
       const result = await this.inference.run(png);
       const key = depthKey(photo.publicId);
       await this.storage.put(key, Buffer.from(result.png));
+      const bytes = result.png.byteLength;
       await this.parallax.markReady(photoId, revision, {
         key,
         width: result.width,
         height: result.height,
-        bytes: result.png.byteLength,
+        bytes,
         model: DEPTH_MODEL,
         levels: DEPTH_LEVELS,
         resolution: DEPTH_RESOLUTION,
       });
+      const durationMs = Math.round(performance.now() - startedAt);
+      this.parallax.recordDepthJobSuccess(photoId, durationMs, bytes);
+      this.logger.log(
+        `深度预计算完成（${photoId} r${revision}）：耗时 ${durationMs}ms，深度图 ${bytes}B`,
+      );
     } catch (error) {
+      const durationMs = Math.round(performance.now() - startedAt);
+      this.parallax.recordDepthJobFailure(photoId, durationMs, error);
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(`深度预计算失败（${photoId} r${revision}）：${message}`);
+      this.logger.warn(
+        `深度预计算失败（${photoId} r${revision}）：耗时 ${durationMs}ms，${message}`,
+      );
       const isFinalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
       const mark = isFinalAttempt
         ? this.parallax.markFailed(photoId, revision, error)

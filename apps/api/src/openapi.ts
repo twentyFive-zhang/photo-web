@@ -18,6 +18,7 @@ import {
   netdiskScanTriggeredSchema,
   netdiskStatusSchema,
   netdiskUnmanageInputSchema,
+  parallaxStatsSchema,
   photoDepthSchema,
   photoSchema,
   publicAlbumSchema,
@@ -52,6 +53,7 @@ export function buildOpenApiDocument(): OpenApiDocument {
   const batchRebuildDepthResult = batchRebuildDepthResultSchema.meta({
     id: "BatchRebuildDepthResult",
   });
+  const parallaxStats = parallaxStatsSchema.meta({ id: "ParallaxStats" });
   const tag = tagSchema.meta({ id: "Tag" });
   const featuredItem = featuredItemSchema.meta({ id: "FeaturedItem" });
   const siteSetting = siteSettingSchema.meta({ id: "SiteSetting" });
@@ -288,6 +290,19 @@ export function buildOpenApiDocument(): OpenApiDocument {
     tags: ["photos"],
     request: { params: z.object({ id: z.string() }) },
     responses: { ...noContent(), 404: { description: "不存在" } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/api/admin/photos/parallax/stats",
+    summary:
+      "深度任务可观测性统计（仅超管：深度库存量/占用、队列深度、最近执行指标）",
+    description:
+      "depth 为 PhotoDepth 按状态聚合计数与 READY 产物总字节（缺状态补 0）；queue 为队列实时计数，Redis 离线/超时时为 null（接口仍返回 200）；recent 来自内存环形缓冲（最近 100 次执行尝试，重启清零），无记录时对应指标为 null。",
+    tags: ["photos"],
+    responses: {
+      ...ok(parallaxStats, "统计汇总"),
+      403: { description: "仅超级管理员可访问" },
+    },
   });
   registry.registerPath({
     method: "post",

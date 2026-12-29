@@ -12,6 +12,7 @@ import type {
   BatchRebuildDepthInput,
   BatchRebuildDepthMode,
   BatchRebuildDepthResult,
+  ParallaxStats,
   PhotoDepth,
 } from "@photo/shared";
 import type { DepthStatus } from "@prisma/client";
@@ -30,6 +31,7 @@ import {
   ORPHAN_SWEEP_INTERVAL_MS,
   PARALLAX_QUEUE,
   QUEUE_OP_TIMEOUT_MS,
+  RECENT_DEPTH_JOB_WINDOW,
 } from "./parallax.constants.js";
 import { toPhotoDepth } from "./parallax.mapper.js";
 
@@ -59,6 +61,30 @@ const DEPTH_JOB_OPTIONS = {
 
 /** 重启恢复扫描：停在队列/处理中说明上次进程退出时任务被中断。 */
 const STALE_STATUSES: DepthStatus[] = ["QUEUED", "PROCESSING"];
+
+/** 状态回写守卫：只允许从中间态迁移，不覆盖 READY / FAILED。 */
+const INTERMEDIATE_STATUSES: DepthStatus[] = ["QUEUED", "PROCESSING"];
+
+/** 环形缓冲中的单次深度任务执行记录（bytes 仅内部保留）。 */
+interface DepthJobMetric {
+  at: string;
+  photoId: string;
+  ok: boolean;
+  durationMs: number;
+  bytes: number | null;
+  error: string | null;
+}
+
+/** nearest-rank P95（四舍五入取整）；空列表返回 null。 */
+function nearestRankP95(values: number[]): number | null {
+  if (values.length === 0) {
+    return null;
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.ceil(0.95 * sorted.length);
+  const index = Math.min(sorted.length - 1, Math.max(0, rank - 1));
+  return Math.round(sorted[index] ?? 0);
+}
 
 /** 新代入队/最终失败时清空的旧产物元数据（depth.png 路径固定，由新代覆盖）。 */
 const RESET_METADATA = {
@@ -136,6 +162,8 @@ export class ParallaxService
   private readonly logger = new Logger(ParallaxService.name);
   private orphanSweepTimer: ReturnType<typeof setInterval> | undefined;
   private orphanSweepRunning = false;
+  /** 最近深度任务执行尝试（内存环形缓冲，重启清零，无需迁移）。 */
+  private readonly recentJobMetrics: DepthJobMetric[] = [];
 
   constructor(
     private readonly prisma: PrismaService,
@@ -160,6 +188,124 @@ export class ParallaxService
     }
   }
 
+  /** 记录一次成功执行（processor 在 markReady 之后调用；写入内存环形缓冲）。 */
+  recordDepthJobSuccess(
+    photoId: string,
+    durationMs: number,
+    bytes: number,
+  ): void {
+    this.pushDepthJobMetric({
+      at: new Date().toISOString(),
+      photoId,
+      ok: true,
+      durationMs: Math.max(0, Math.round(durationMs)),
+      bytes,
+      error: null,
+    });
+  }
+
+  /** 记录一次失败执行（processor 每次 attempt 失败调用；写入内存环形缓冲）。 */
+  recordDepthJobFailure(
+    photoId: string,
+    durationMs: number,
+    error: unknown,
+  ): void {
+    this.pushDepthJobMetric({
+      at: new Date().toISOString(),
+      photoId,
+      ok: false,
+      durationMs: Math.max(0, Math.round(durationMs)),
+      bytes: null,
+      error: errorMessage(error),
+    });
+  }
+
+  /**
+   * 可观测性汇总：深度库存量/占用（DB 按状态聚合）、队列实时计数（队列不可用/超时
+   * 为 null，其余照常返回）、最近执行指标（由内存环形缓冲现算，空时对应 null）。
+   */
+  async getStats(): Promise<ParallaxStats> {
+    const depth = {
+      total: 0,
+      queued: 0,
+      processing: 0,
+      ready: 0,
+      failed: 0,
+      bytes: 0,
+    };
+    const groups = await this.prisma.photoDepth.groupBy({
+      by: ["status"],
+      _count: { _all: true },
+      _sum: { bytes: true },
+    });
+    for (const group of groups) {
+      const count = group._count._all;
+      depth.total += count;
+      switch (group.status) {
+        case "QUEUED":
+          depth.queued += count;
+          break;
+        case "PROCESSING":
+          depth.processing += count;
+          break;
+        case "READY":
+          depth.ready += count;
+          depth.bytes += group._sum.bytes ?? 0;
+          break;
+        case "FAILED":
+          depth.failed += count;
+          break;
+      }
+    }
+
+    let queue: ParallaxStats["queue"] = null;
+    try {
+      const counts = await this.withQueueTimeout(
+        "读取深度队列深度",
+        this.queue.getJobCounts("waiting", "active", "delayed", "failed"),
+      );
+      queue = {
+        waiting: Number(counts.waiting) || 0,
+        active: Number(counts.active) || 0,
+        delayed: Number(counts.delayed) || 0,
+        failed: Number(counts.failed) || 0,
+      };
+    } catch {
+      queue = null;
+    }
+
+    const metrics = this.recentJobMetrics;
+    const succeededMetrics = metrics.filter((metric) => metric.ok);
+    const total = metrics.length;
+    const succeeded = succeededMetrics.length;
+    const durations = succeededMetrics.map((metric) => metric.durationMs);
+    const lastFailed = [...metrics].reverse().find((metric) => !metric.ok);
+    const recent: ParallaxStats["recent"] = {
+      window: RECENT_DEPTH_JOB_WINDOW,
+      total,
+      succeeded,
+      failed: total - succeeded,
+      successRate: total === 0 ? null : succeeded / total,
+      avgDurationMs:
+        durations.length === 0
+          ? null
+          : Math.round(
+              durations.reduce((sum, duration) => sum + duration, 0) /
+                durations.length,
+            ),
+      p95DurationMs: nearestRankP95(durations),
+      lastFailure: lastFailed
+        ? {
+            at: lastFailed.at,
+            photoId: lastFailed.photoId,
+            error: lastFailed.error ?? "",
+          }
+        : null,
+    };
+
+    return { depth, queue, recent };
+  }
+
   /** 周期扫描队列孤儿（DB QUEUED/PROCESSING 但队列无 job），失败只 warn 不阻塞。 */
   private startOrphanSweep(): void {
     if (this.orphanSweepTimer !== undefined) {
@@ -170,10 +316,11 @@ export class ParallaxService
         return;
       }
       this.recoverOrphans()
-        .then((recovered) => {
+        .then(async (recovered) => {
           if (recovered > 0) {
             this.logger.log(`深度任务孤儿自愈：${recovered} 张重新入队`);
           }
+          await this.logQueueDepth();
         })
         .catch((error: unknown) => {
           this.logger.warn(`深度任务孤儿扫描失败：${errorMessage(error)}`);
@@ -521,7 +668,8 @@ export class ParallaxService
   }
 
   /**
-   * 推理完成：仅当 revision 仍是当前代才回写 READY 与元数据（条件 updateMany）。
+   * 推理完成：仅当 revision 仍是当前代且记录仍在中间态才回写 READY 与元数据
+   * （条件 updateMany，不覆盖 READY/FAILED）。
    * 未命中：新代已上位 → 不动文件（同路径 depth.png 由新代覆盖）；记录已随照片
    * 删除（updateMany 抛 P2025 或 findUnique 为空）→ 清理刚写入的文件。
    */
@@ -533,7 +681,11 @@ export class ParallaxService
     let updated: number;
     try {
       const resultUpdate = await this.prisma.photoDepth.updateMany({
-        where: { photoId, revision },
+        where: {
+          photoId,
+          revision,
+          status: { in: INTERMEDIATE_STATUSES },
+        },
         data: {
           status: "READY",
           key: result.key,
@@ -570,7 +722,7 @@ export class ParallaxService
     }
   }
 
-  /** 中间 attempt 失败：只更新 error 文案，状态保持 PROCESSING（等待 BullMQ 重试）。 */
+  /** 中间 attempt 失败：只更新 error 文案，状态保持 PROCESSING（仅中间态，不覆盖终态）。 */
   async recordAttemptError(
     photoId: string,
     revision: number,
@@ -578,7 +730,11 @@ export class ParallaxService
   ): Promise<void> {
     try {
       await this.prisma.photoDepth.updateMany({
-        where: { photoId, revision },
+        where: {
+          photoId,
+          revision,
+          status: { in: INTERMEDIATE_STATUSES },
+        },
         data: { error: errorMessage(error) },
       });
     } catch (updateError) {
@@ -588,7 +744,7 @@ export class ParallaxService
     }
   }
 
-  /** 重试耗尽后的最终失败：仅当前代命中才写 FAILED，并清掉旧产物元数据。 */
+  /** 重试耗尽后的最终失败：仅当前代且仍在中间态才写 FAILED（不覆盖 READY/FAILED），并清掉旧产物元数据。 */
   async markFailed(
     photoId: string,
     revision: number,
@@ -596,7 +752,11 @@ export class ParallaxService
   ): Promise<void> {
     try {
       await this.prisma.photoDepth.updateMany({
-        where: { photoId, revision },
+        where: {
+          photoId,
+          revision,
+          status: { in: INTERMEDIATE_STATUSES },
+        },
         data: {
           status: "FAILED",
           error: errorMessage(error),
@@ -650,6 +810,34 @@ export class ParallaxService
     const state = await existing.getState();
     if (state === "failed" || state === "completed") {
       await existing.remove().catch(() => undefined);
+    }
+  }
+
+  private pushDepthJobMetric(metric: DepthJobMetric): void {
+    this.recentJobMetrics.push(metric);
+    const overflow = this.recentJobMetrics.length - RECENT_DEPTH_JOB_WINDOW;
+    if (overflow > 0) {
+      this.recentJobMetrics.splice(0, overflow);
+    }
+  }
+
+  /** 队列深度日志（孤儿扫描 tick 内调用）：仅非空闲时打一行，任何错误静默忽略。 */
+  private async logQueueDepth(): Promise<void> {
+    try {
+      const counts = await this.withQueueTimeout(
+        "读取深度队列深度",
+        this.queue.getJobCounts("waiting", "active", "delayed"),
+      );
+      const waiting = Number(counts.waiting) || 0;
+      const active = Number(counts.active) || 0;
+      const delayed = Number(counts.delayed) || 0;
+      if (waiting + active + delayed > 0) {
+        this.logger.log(
+          `深度队列：等待 ${waiting} · 处理中 ${active} · 延迟 ${delayed}`,
+        );
+      }
+    } catch {
+      // 队列不可用（Redis 离线/超时）：静默跳过，不影响孤儿扫描 tick
     }
   }
 

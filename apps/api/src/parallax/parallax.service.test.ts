@@ -5,6 +5,7 @@ import { type DepthStatus, Prisma } from "@prisma/client";
 import {
   MAX_DEPTH_BATCH,
   ORPHAN_SWEEP_INTERVAL_MS,
+  RECENT_DEPTH_JOB_WINDOW,
 } from "./parallax.constants.js";
 import { ParallaxService } from "./parallax.service.js";
 
@@ -20,6 +21,44 @@ import { ParallaxService } from "./parallax.service.js";
 interface UpdateManyArgs {
   where: Record<string, unknown>;
   data: Record<string, unknown>;
+}
+
+interface FakeDepthRow {
+  photoId: string;
+  revision: number;
+  status: DepthStatus;
+  key?: string | null;
+  width?: number | null;
+  height?: number | null;
+  bytes?: number | null;
+  model?: string | null;
+  levels?: number;
+  resolution?: number;
+  error?: string | null;
+  [key: string]: unknown;
+}
+
+/** 模拟 Prisma where 条件（标量相等 + `{ in: [...] }`）。 */
+function matchesDepthWhere(
+  row: Record<string, unknown>,
+  where: Record<string, unknown>,
+): boolean {
+  for (const [key, condition] of Object.entries(where)) {
+    const value = row[key];
+    if (
+      typeof condition === "object" &&
+      condition !== null &&
+      "in" in condition
+    ) {
+      const allowed = (condition as { in?: unknown[] }).in;
+      if (!Array.isArray(allowed) || !allowed.includes(value)) {
+        return false;
+      }
+    } else if (value !== condition) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function makeDbDepth(photoId: string, overrides: Record<string, unknown> = {}) {
@@ -75,6 +114,16 @@ function makeService(
       | Error
       | ((data: { photoId?: string }, call: number) => Error | undefined);
     getJobError?: Error;
+    /** getStats 的 photoDepth.groupBy 返回值（按状态聚合）。 */
+    depthGroups?: Array<{
+      status: DepthStatus;
+      count?: number;
+      bytes?: number | null;
+    }>;
+    /** queue.getJobCounts 返回值；传 Error 模拟队列不可用。 */
+    jobCounts?: Record<string, number> | Error;
+    /** 提供后 updateMany 按 where 条件匹配并就地改写行（模拟真实 DB 条件写）。 */
+    depthRows?: FakeDepthRow[];
   } = {},
 ) {
   const findManyArgs: unknown[] = [];
@@ -95,9 +144,23 @@ function makeService(
   }> = [];
   const removedJobIds: string[] = [];
   const deletedKeys: string[] = [];
+  const groupByArgs: unknown[] = [];
+  const jobCountCalls: string[][] = [];
 
   const revisions = new Map(Object.entries(options.revisions ?? {}));
   const jobs = new Map(Object.entries(options.existingJobs ?? {}));
+  const depthRows = new Map<string, FakeDepthRow>();
+  for (const row of options.depthRows ?? []) {
+    depthRows.set(row.photoId, {
+      key: null,
+      width: null,
+      height: null,
+      bytes: null,
+      model: null,
+      error: null,
+      ...row,
+    });
+  }
 
   const prisma = {
     photo: {
@@ -139,11 +202,24 @@ function makeService(
         findManyArgs.push(args);
         return options.findMany ?? [];
       },
-      findUnique: async (args: unknown) => {
+      findUnique: async (args: { where?: { photoId?: string } }) => {
         findUniqueArgs.push(args);
-        return options.photoDepthRecord === undefined
-          ? { revision: 0 }
-          : options.photoDepthRecord;
+        if (options.photoDepthRecord !== undefined) {
+          return options.photoDepthRecord;
+        }
+        if (options.depthRows !== undefined) {
+          const row = depthRows.get(args.where?.photoId ?? "");
+          return row ? { revision: row.revision } : null;
+        }
+        return { revision: 0 };
+      },
+      groupBy: async (args: unknown) => {
+        groupByArgs.push(args);
+        return (options.depthGroups ?? []).map((group) => ({
+          status: group.status,
+          _count: { _all: group.count ?? 0 },
+          _sum: { bytes: group.bytes ?? null },
+        }));
       },
       upsert: async (args: {
         where: { photoId: string };
@@ -162,10 +238,23 @@ function makeService(
         if (options.updateManyError) {
           throw options.updateManyError;
         }
-        const count =
-          typeof options.updateManyCount === "function"
-            ? options.updateManyCount(args)
-            : (options.updateManyCount ?? 1);
+        if (typeof options.updateManyCount === "function") {
+          return { count: options.updateManyCount(args) };
+        }
+        if (options.updateManyCount !== undefined) {
+          return { count: options.updateManyCount };
+        }
+        if (options.depthRows === undefined) {
+          return { count: 1 };
+        }
+        let count = 0;
+        for (const row of depthRows.values()) {
+          if (!matchesDepthWhere(row, args.where)) {
+            continue;
+          }
+          Object.assign(row, args.data);
+          count += 1;
+        }
         return { count };
       },
     },
@@ -192,6 +281,13 @@ function makeService(
           jobs.delete(jobId);
         },
       };
+    },
+    getJobCounts: async (...types: string[]) => {
+      jobCountCalls.push(types);
+      if (options.jobCounts instanceof Error) {
+        throw options.jobCounts;
+      }
+      return options.jobCounts ?? {};
     },
     add: async (name: string, data: unknown, opts: Record<string, unknown>) => {
       const call = addCalls;
@@ -225,6 +321,9 @@ function makeService(
     adds,
     removedJobIds,
     deletedKeys,
+    groupByArgs,
+    jobCountCalls,
+    depthRows,
   };
 }
 
@@ -240,6 +339,20 @@ function captureWarnings(service: ParallaxService): string[] {
     warnings.push(message);
   };
   return warnings;
+}
+
+/** 捕获 service 内部 logger.log（队列深度日志断言用）。 */
+function captureLogs(service: ParallaxService): string[] {
+  const logs: string[] = [];
+  const logger = (
+    service as unknown as {
+      logger: { log: (message: string) => void };
+    }
+  ).logger;
+  logger.log = (message: string) => {
+    logs.push(message);
+  };
+  return logs;
 }
 
 const SUPER_ADMIN: AuthUser = {
@@ -558,7 +671,11 @@ describe("ParallaxService 入队与恢复", () => {
 
     expect(updateManys).toEqual([
       {
-        where: { photoId: "photo-1", revision: 2 },
+        where: {
+          photoId: "photo-1",
+          revision: 2,
+          status: { in: ["QUEUED", "PROCESSING"] },
+        },
         data: {
           status: "READY",
           key: "photos/pub-1/depth.png",
@@ -572,11 +689,19 @@ describe("ParallaxService 入队与恢复", () => {
         },
       },
       {
-        where: { photoId: "photo-1", revision: 2 },
+        where: {
+          photoId: "photo-1",
+          revision: 2,
+          status: { in: ["QUEUED", "PROCESSING"] },
+        },
         data: { error: "attempt boom" },
       },
       {
-        where: { photoId: "photo-1", revision: 2 },
+        where: {
+          photoId: "photo-1",
+          revision: 2,
+          status: { in: ["QUEUED", "PROCESSING"] },
+        },
         data: {
           status: "FAILED",
           error: "final boom",
@@ -588,6 +713,115 @@ describe("ParallaxService 入队与恢复", () => {
         },
       },
     ]);
+  });
+
+  test("状态守卫：markFailed/recordAttemptError/markReady 不覆盖 READY/FAILED 行", async () => {
+    const readyResult = {
+      key: "photos/pub-1/depth.png",
+      width: 4,
+      height: 3,
+      bytes: 1234,
+      model: "depth-anything",
+      levels: 128,
+      resolution: 518,
+    };
+    const { service, depthRows, deletedKeys } = makeService({
+      depthRows: [
+        {
+          photoId: "photo-ready",
+          revision: 2,
+          status: "READY",
+          key: "photos/pub-1/depth.png",
+          bytes: 1234,
+          error: null,
+        },
+        {
+          photoId: "photo-failed",
+          revision: 2,
+          status: "FAILED",
+          key: null,
+          bytes: null,
+          error: "old failure",
+        },
+      ],
+    });
+
+    await service.markFailed("photo-ready", 2, new Error("late failure"));
+    await service.recordAttemptError(
+      "photo-ready",
+      2,
+      new Error("late attempt"),
+    );
+    await service.markReady("photo-ready", 2, readyResult);
+    await service.markFailed("photo-failed", 2, new Error("another"));
+    await service.recordAttemptError("photo-failed", 2, new Error("attempt"));
+    await service.markReady("photo-failed", 2, readyResult);
+
+    expect(depthRows.get("photo-ready")).toMatchObject({
+      status: "READY",
+      key: "photos/pub-1/depth.png",
+      bytes: 1234,
+      error: null,
+    });
+    expect(depthRows.get("photo-failed")).toMatchObject({
+      status: "FAILED",
+      key: null,
+      bytes: null,
+      error: "old failure",
+    });
+    expect(deletedKeys).toEqual([]);
+  });
+
+  test("状态守卫：QUEUED/PROCESSING 中间态仍可迁移到 READY/FAILED", async () => {
+    const { service, depthRows, updateManys } = makeService({
+      depthRows: [
+        { photoId: "photo-queued", revision: 1, status: "QUEUED" },
+        {
+          photoId: "photo-processing",
+          revision: 1,
+          status: "PROCESSING",
+          error: "previous attempt",
+        },
+      ],
+    });
+
+    await service.recordAttemptError(
+      "photo-queued",
+      1,
+      new Error("attempt boom"),
+    );
+    expect(depthRows.get("photo-queued")).toMatchObject({
+      status: "QUEUED",
+      error: "attempt boom",
+    });
+    await service.markReady("photo-processing", 1, {
+      key: "photos/pub-1/depth.png",
+      width: 4,
+      height: 3,
+      bytes: 12,
+      model: "depth-anything",
+      levels: 128,
+      resolution: 518,
+    });
+    await service.markFailed("photo-queued", 1, new Error("final boom"));
+
+    expect(depthRows.get("photo-processing")).toMatchObject({
+      status: "READY",
+      key: "photos/pub-1/depth.png",
+      bytes: 12,
+      error: null,
+    });
+    expect(depthRows.get("photo-queued")).toMatchObject({
+      status: "FAILED",
+      error: "final boom",
+      key: null,
+      bytes: null,
+    });
+    for (const update of updateManys) {
+      expect(update.where.status).toEqual({
+        in: ["QUEUED", "PROCESSING"],
+      });
+    }
   });
 
   test("markReady 未命中且新代已上位：不动文件（不 deleteIfExists）", async () => {
@@ -1141,5 +1375,222 @@ describe("ParallaxService.recoverOrphans", () => {
       expect(adds).toEqual([]);
       expect(warnings).toHaveLength(1);
     }
+  });
+});
+
+describe("ParallaxService.getStats 可观测性", () => {
+  test("按状态聚合计数与 READY bytes，缺状态补 0；队列计数归一化", async () => {
+    const { service, groupByArgs, jobCountCalls } = makeService({
+      depthGroups: [
+        { status: "READY", count: 3, bytes: 4096 },
+        { status: "QUEUED", count: 2, bytes: null },
+        { status: "FAILED", count: 1, bytes: null },
+      ],
+      jobCounts: { waiting: 2, active: 1, delayed: 0, failed: 4 },
+    });
+
+    const stats = await service.getStats();
+
+    expect(groupByArgs).toEqual([
+      { by: ["status"], _count: { _all: true }, _sum: { bytes: true } },
+    ]);
+    expect(jobCountCalls).toEqual([["waiting", "active", "delayed", "failed"]]);
+    expect(stats.depth).toEqual({
+      total: 6,
+      queued: 2,
+      processing: 0,
+      ready: 3,
+      failed: 1,
+      bytes: 4096,
+    });
+    expect(stats.queue).toEqual({
+      waiting: 2,
+      active: 1,
+      delayed: 0,
+      failed: 4,
+    });
+    expect(stats.recent).toEqual({
+      window: RECENT_DEPTH_JOB_WINDOW,
+      total: 0,
+      succeeded: 0,
+      failed: 0,
+      successRate: null,
+      avgDurationMs: null,
+      p95DurationMs: null,
+      lastFailure: null,
+    });
+  });
+
+  test("空库与缺队列计数字段均补 0", async () => {
+    const { service } = makeService({ jobCounts: { waiting: 3 } });
+    const stats = await service.getStats();
+    expect(stats.depth).toEqual({
+      total: 0,
+      queued: 0,
+      processing: 0,
+      ready: 0,
+      failed: 0,
+      bytes: 0,
+    });
+    expect(stats.queue).toEqual({
+      waiting: 3,
+      active: 0,
+      delayed: 0,
+      failed: 0,
+    });
+  });
+
+  test("队列不可用（错误/超时）→ queue=null，DB 统计照常返回", async () => {
+    for (const error of [
+      new Error("Connection is closed."),
+      new ServiceUnavailableException("深度任务队列操作超时"),
+    ]) {
+      const { service } = makeService({
+        depthGroups: [{ status: "READY", count: 2, bytes: 100 }],
+        jobCounts: error,
+      });
+      const stats = await service.getStats();
+      expect(stats.queue).toBeNull();
+      expect(stats.depth).toEqual({
+        total: 2,
+        queued: 0,
+        processing: 0,
+        ready: 2,
+        failed: 0,
+        bytes: 100,
+      });
+    }
+  });
+
+  test("recent：成功率/均值/P95 仅统计成功，lastFailure 取最近失败", async () => {
+    const { service } = makeService();
+    service.recordDepthJobFailure("p-a", 50, new Error("first"));
+    for (let duration = 1; duration <= 20; duration += 1) {
+      service.recordDepthJobSuccess(`p-${duration}`, duration, 100);
+    }
+    service.recordDepthJobFailure("p-b", 70, new Error("second"));
+
+    const { recent } = await service.getStats();
+
+    expect(recent.window).toBe(RECENT_DEPTH_JOB_WINDOW);
+    expect(recent.total).toBe(22);
+    expect(recent.succeeded).toBe(20);
+    expect(recent.failed).toBe(2);
+    expect(recent.successRate).toBeCloseTo(20 / 22);
+    // durations 1..20：均值 10.5 → 11；nearest-rank P95 = 第 19 个 = 19
+    expect(recent.avgDurationMs).toBe(11);
+    expect(recent.p95DurationMs).toBe(19);
+    expect(recent.lastFailure?.photoId).toBe("p-b");
+    expect(recent.lastFailure?.error).toBe("second");
+    expect(typeof recent.lastFailure?.at).toBe("string");
+  });
+
+  test("recent：仅成功时 successRate=1 且 lastFailure=null", async () => {
+    const { service } = makeService();
+    service.recordDepthJobSuccess("p-1", 10.4, 100);
+    service.recordDepthJobSuccess("p-2", 20.6, 100);
+    const { recent } = await service.getStats();
+    expect(recent.total).toBe(2);
+    expect(recent.succeeded).toBe(2);
+    expect(recent.failed).toBe(0);
+    expect(recent.successRate).toBe(1);
+    // 记录时四舍五入为 10 / 21，均值 15.5 → 16
+    expect(recent.avgDurationMs).toBe(16);
+    expect(recent.p95DurationMs).toBe(21);
+    expect(recent.lastFailure).toBeNull();
+  });
+
+  test("recent：环形缓冲上限 100，淘汰最旧记录", async () => {
+    const { service } = makeService();
+    service.recordDepthJobFailure("p-old", 10, new Error("old failure"));
+    for (let index = 0; index < RECENT_DEPTH_JOB_WINDOW; index += 1) {
+      service.recordDepthJobSuccess(`p-${index}`, 5, 10);
+    }
+    const { recent } = await service.getStats();
+    expect(recent.total).toBe(RECENT_DEPTH_JOB_WINDOW);
+    expect(recent.succeeded).toBe(RECENT_DEPTH_JOB_WINDOW);
+    expect(recent.failed).toBe(0);
+    expect(recent.successRate).toBe(1);
+    expect(recent.avgDurationMs).toBe(5);
+    expect(recent.p95DurationMs).toBe(5);
+    expect(recent.lastFailure).toBeNull();
+  });
+});
+
+/** 捕获 startOrphanSweep 注册的 setInterval 回调并手动触发一次 tick。 */
+async function withCapturedTick(
+  service: ParallaxService,
+  body: (tick: () => void) => Promise<void>,
+): Promise<void> {
+  let tick: (() => void) | undefined;
+  const fakeTimer = {
+    unref: () => undefined,
+  } as unknown as ReturnType<typeof setInterval>;
+  const setIntervalSpy = spyOn(globalThis, "setInterval").mockImplementation(((
+    callback: (...args: unknown[]) => void,
+  ) => {
+    tick = callback as () => void;
+    return fakeTimer;
+  }) as unknown as typeof setInterval);
+  const clearIntervalSpy = spyOn(
+    globalThis,
+    "clearInterval",
+  ).mockImplementation((() => undefined) as unknown as typeof clearInterval);
+  try {
+    await service.onApplicationBootstrap();
+    if (!tick) {
+      throw new Error("未捕获到孤儿扫描 tick");
+    }
+    await body(tick);
+  } finally {
+    service.onModuleDestroy();
+    setIntervalSpy.mockRestore();
+    clearIntervalSpy.mockRestore();
+  }
+}
+
+describe("深度队列深度日志（孤儿扫描 tick）", () => {
+  test("tick 后按 waiting/active/delayed 打一行日志（不查 failed）", async () => {
+    const { service, jobCountCalls } = makeService({
+      jobCounts: { waiting: 2, active: 1, delayed: 3, failed: 9 },
+    });
+    const logs = captureLogs(service);
+    const warnings = captureWarnings(service);
+
+    await withCapturedTick(service, async (tick) => {
+      tick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(jobCountCalls).toEqual([["waiting", "active", "delayed"]]);
+      expect(logs).toEqual(["深度队列：等待 2 · 处理中 1 · 延迟 3"]);
+      expect(warnings).toEqual([]);
+    });
+  });
+
+  test("空闲时不打日志；队列不可用静默忽略不刷屏", async () => {
+    const idle = makeService({
+      jobCounts: { waiting: 0, active: 0, delayed: 0, failed: 5 },
+    });
+    const idleLogs = captureLogs(idle.service);
+    const idleWarnings = captureWarnings(idle.service);
+    await withCapturedTick(idle.service, async (tick) => {
+      tick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(idle.jobCountCalls).toEqual([["waiting", "active", "delayed"]]);
+      expect(idleLogs).toEqual([]);
+      expect(idleWarnings).toEqual([]);
+    });
+
+    const broken = makeService({
+      jobCounts: new Error("Connection is closed."),
+    });
+    const brokenLogs = captureLogs(broken.service);
+    const brokenWarnings = captureWarnings(broken.service);
+    await withCapturedTick(broken.service, async (tick) => {
+      tick();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(broken.jobCountCalls).toEqual([["waiting", "active", "delayed"]]);
+      expect(brokenLogs).toEqual([]);
+      expect(brokenWarnings).toEqual([]);
+    });
   });
 });
