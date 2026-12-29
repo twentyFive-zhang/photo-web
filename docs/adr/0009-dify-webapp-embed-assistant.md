@@ -1,0 +1,31 @@
+# 租户后台 Dify WebApp 聊天助手：脚本嵌入 + 前端注入租户用户名
+
+在照片站多租户（ADR 0008）基础上，为所有已登录租户（含超管）提供 Dify chatflow 聊天入口：直接复用已建好的 Dify WebApp，不走照片站后端 `/v1` 代理。
+
+## 决策
+
+- **复用已有 Dify chatflow app**「你在找我吗」（`advanced-chat`；WebApp token `fzjw6WEGnZ4HVFSp`，链接 `https://dify.jiangliuer.online/chat/fzjw6WEGnZ4HVFSp`），采用 Dify「嵌入网站」第二种方式 **scripts 脚本嵌入**（`embed.min.js` + `window.difyChatbotConfig`）在后台全局加载右下角悬浮聊天气泡。
+- **全局加载范围**：admin SPA 内所有已登录租户（含超管）在任意后台页面可见；未登录/登出不加载；不新增导航页/路由（此前的「AI 助手页」由全局悬浮气泡取代）。
+- **HTTPS 与 URL**：base URL 必须 `https://dify.jiangliuer.online`（后台为 HTTPS，http 会被浏览器混合内容拦截）；`routeSegment: 'chat'`；token 即 WebApp token。
+- **用户名注入**：登录后从 `GET /admin/auth/me`（`AuthUser.username`，小写租户名）取值，在注入脚本前写：
+  - `window.difyChatbotConfig = { token, baseUrl, routeSegment: 'chat', inputs: { username }, systemVariables: { user_id: username } }`
+  - 再动态插入 `<script src="{baseUrl}/embed.min.js" id="{token}" defer>`；登出时清理气泡 DOM/脚本/全局配置（或跳 `/login` 整页重建）；超管登录同样注入 `admin`；未配置 env 不加载。
+- **chatflow 侧改动**（Dify 编辑器手工，用户/超管操作）：给「开始」节点新增输入变量 `username`（text-input、设为隐藏 Hidden），prompt 里引用 `{{#start.username#}}`（也可同时用 `{{#sys.user_id#}}`）；改完**重新发布**——当前已发布版本开始节点 `variables: []`，嵌入传 inputs 不会生效。
+- **会话 / 历史**：复用 Dify WebApp 自带会话管理（Dify/浏览器侧保存，不跨设备）；照片站不存聊天记录、不做历史页。
+- **配置**：admin 构建期 env（Vite `envDir` = 仓库根 `.env`）：`VITE_DIFY_BASE_URL`（`https://dify.jiangliuer.online`）、`VITE_DIFY_WEBAPP_TOKEN`（`fzjw6WEGnZ4HVFSp`），写入 `.env.example`；改动需重新构建部署。
+- **失败形态**：Dify 不可达（Mac 休眠 / Docker 停 → 502）或脚本加载失败 → 气泡不出现，后台其他功能不受影响（静默失败）；未配置 token/baseUrl 不注入。
+- **安全口径**：WebApp 嵌入下用户名由前端注入、租户可在浏览器控制台篡改；Dify WebApp URL 本身公开（不登录照片站也能直接聊）。`username` **仅作称呼/上下文，不得用于鉴权或返回租户私密数据**；照片站入口只对已登录租户展示。
+
+## 理由
+
+- 复用已建好的 chatflow 与 Dify WebApp 原生会话/流式/UI，零后端代理、零 API key 管理；改 flow 只在 Dify 控制台。
+- 全局悬浮气泡对租户零导航成本；前端从 `/auth/me` 取用户名注入是 WebApp 嵌入下的唯一可行方式（Dify WebApp 侧对 username 无服务端校验）。
+
+## 代价 / 已知风险
+
+- 用户名可被租户篡改；WebApp 公开 URL 可被站外直接访问聊天。若未来 chatflow 需要按租户返回私密数据，必须改为照片站后端代理 `/v1/chat-messages`（应用 API key 服务端保管、从 session 注入 `user`/`inputs`）。
+- chatflow 开始节点需手工加隐藏 `username` 变量并重新发布，否则嵌入传 inputs 不生效。
+- Dify 挂在 Mac（休眠/Docker 停 → 502）时助手不可用，静默降级。
+- 构建期 env：换 app/token 需重新构建 admin。
+
+2026-12-29 经 grilling 决策会确定全部分支（WebApp 嵌入轮 Q9–Q14 拍板）；实现随本 ADR 同步落地。
