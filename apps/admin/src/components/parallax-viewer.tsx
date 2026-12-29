@@ -1,4 +1,9 @@
-import type { DepthStatus, PhotoParallax } from "@photo/shared";
+import type {
+  DepthStatus,
+  PhotoParallax,
+  ResolvedPhotoParallax,
+} from "@photo/shared";
+import { DEFAULT_PARALLAX_PARAMS, resolvePhotoParallax } from "@photo/shared";
 import { configure } from "img-auto-parallax";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -10,8 +15,7 @@ import { lockPageScroll } from "@/lib/scroll-lock";
 // 元素 #estimate 时会读全局 configure({ cacheModel })；元素级属性仍优先。
 configure({ cacheModel: "cache-api" });
 
-const DEFAULT_STRENGTH = 0.03;
-const DEFAULT_FOCUS_DEPTH = 0.5;
+const TRIGGER_MODES = ["hover", "gyro", "scroll"] as const;
 
 export interface ParallaxViewerProps {
   src: string;
@@ -24,9 +28,7 @@ export interface ParallaxViewerProps {
   onClose: () => void;
   onRebuildDepth: () => void;
   rebuildPending: boolean;
-  onSaveParams: (
-    params: { strength: number; focusDepth: number } | null,
-  ) => void;
+  onSaveParams: (params: ResolvedPhotoParallax | null) => void;
   savePending: boolean;
 }
 
@@ -48,11 +50,111 @@ function depthStatusText(
   }
 }
 
+/** 触发属性字符串 → 选中的模式集合（auto / 空串 = 未选中任何模式）。 */
+function triggerModes(trigger: string): string[] {
+  return trigger === "auto" || trigger === "" ? [] : trigger.split(" ");
+}
+
+function segmentClass(active: boolean): string {
+  return `rounded-md border px-2 py-1 text-xs transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+    active
+      ? "border-neutral-200 bg-neutral-200 text-neutral-900"
+      : "border-neutral-700 text-neutral-300 hover:border-neutral-500"
+  }`;
+}
+
+function RangeControl({
+  label,
+  value,
+  min,
+  max,
+  step,
+  display,
+  onChange,
+  disabled,
+  hint,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  display: string;
+  onChange: (value: number) => void;
+  disabled: boolean;
+  hint?: string;
+}) {
+  return (
+    <label className="block space-y-1.5">
+      <span className="flex items-center justify-between gap-2">
+        <span>
+          {label}
+          {hint && (
+            <span className="ml-1.5 text-[11px] text-neutral-500">{hint}</span>
+          )}
+        </span>
+        <span className="tabular-nums text-neutral-400">{display}</span>
+      </span>
+      <input
+        className="w-full accent-neutral-100 disabled:opacity-50"
+        disabled={disabled}
+        max={max}
+        min={min}
+        onChange={(event) => onChange(Number(event.target.value))}
+        step={step}
+        type="range"
+        value={value}
+      />
+    </label>
+  );
+}
+
+function SegmentedControl<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+  hint,
+}: {
+  label: string;
+  value: T;
+  options: readonly { value: T; label: string }[];
+  onChange: (value: T) => void;
+  disabled: boolean;
+  hint?: string;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <span>
+        {label}
+        {hint && (
+          <span className="ml-1.5 text-[11px] text-neutral-500">{hint}</span>
+        )}
+      </span>
+      <div className="flex flex-wrap gap-1">
+        {options.map((option) => (
+          <button
+            aria-pressed={option.value === value}
+            className={segmentClass(option.value === value)}
+            disabled={disabled}
+            key={option.value}
+            onClick={() => onChange(option.value)}
+            type="button"
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /**
  * 后台全屏视差查看器：预计算深度图（src-depth）或在线 WebGPU 估计（无 src-depth）；
  * 两条分支都带 cache-model="cache-api"，模块顶层另以 configure({ cacheModel: "cache-api" })
  * 兜底 React 19 切换分支时的属性顺序（元素级属性仍优先）；右侧/底部调参面板可实时调
- * strength / focus-depth、保存参数、恢复默认与重算深度。锁滚动、Esc/遮罩/按钮关闭、
+ * 全部 12 项 motion / look 参数、保存参数、恢复默认与重算深度。锁滚动、Esc/遮罩/按钮关闭、
  * 「关闭效果」切静态大图。
  */
 export function ParallaxViewer({
@@ -69,11 +171,8 @@ export function ParallaxViewer({
   savePending,
 }: ParallaxViewerProps) {
   const [effectEnabled, setEffectEnabled] = useState(true);
-  const [strength, setStrength] = useState(
-    params?.strength ?? DEFAULT_STRENGTH,
-  );
-  const [focusDepth, setFocusDepth] = useState(
-    params?.focusDepth ?? DEFAULT_FOCUS_DEPTH,
+  const [values, setValues] = useState<ResolvedPhotoParallax>(() =>
+    resolvePhotoParallax(params),
   );
   const [fallbackState, setFallbackState] = useState<
     "error" | "unsupported" | null
@@ -136,6 +235,43 @@ export function ParallaxViewer({
     };
   }, [effectEnabled, depthSrc, src]);
 
+  function updateParam<K extends keyof ResolvedPhotoParallax>(
+    key: K,
+    value: ResolvedPhotoParallax[K],
+  ) {
+    setValues((current) => ({ ...current, [key]: value }));
+  }
+
+  function toggleTrigger(mode: (typeof TRIGGER_MODES)[number]) {
+    setValues((current) => {
+      const selected = new Set(triggerModes(current.trigger));
+      if (selected.has(mode)) {
+        selected.delete(mode);
+      } else {
+        selected.add(mode);
+      }
+      const next = TRIGGER_MODES.filter((item) => selected.has(item));
+      return {
+        ...current,
+        trigger: next.length === 0 ? "auto" : next.join(" "),
+      };
+    });
+  }
+
+  const parallaxAttrs = {
+    strength: values.strength,
+    "focus-depth": values.focusDepth,
+    smoothing: values.smoothing,
+    trigger: values.trigger,
+    "trigger-target": values.triggerTarget,
+    idle: values.idle,
+    multiplier: `${values.multiplierX} ${values.multiplierY}`,
+    zoom: values.zoom,
+    "focus-blur": values.focusBlur,
+    "focus-blur-on": values.focusBlurOn,
+    disabled: values.disabled,
+  };
+
   const fallbackMessage =
     depthSrc !== null
       ? "视差渲染失败，已回退静态图"
@@ -193,14 +329,13 @@ export function ParallaxViewer({
               <>
                 {depthSrc !== null ? (
                   <img-auto-parallax
+                    {...parallaxAttrs}
                     alt={alt}
                     cache-model="cache-api"
                     className="block h-full w-full object-contain"
-                    focus-depth={focusDepth}
                     ref={parallaxRef}
                     src={src}
                     src-depth={depthSrc}
-                    strength={strength}
                   >
                     {/* 自定义元素尚未升级时兜底；升级后由 Shadow DOM 接管 */}
                     {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
@@ -212,13 +347,12 @@ export function ParallaxViewer({
                   </img-auto-parallax>
                 ) : (
                   <img-auto-parallax
+                    {...parallaxAttrs}
                     alt={alt}
                     cache-model="cache-api"
                     className="block h-full w-full object-contain"
-                    focus-depth={focusDepth}
                     ref={parallaxRef}
                     src={src}
-                    strength={strength}
                   >
                     {/* 无预计算深度图：在线 WebGPU 估计；模型字节经 Cache API 跨页复用。
                         cache-model 在预计算分支也保留，React 19 切换分支时属性恒定存在 */}
@@ -252,47 +386,166 @@ export function ParallaxViewer({
 
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: 面板点击仅阻止冒泡关闭；面板内控件本身可键盘操作 */}
         <aside
-          className="max-h-[45dvh] w-full shrink-0 overflow-y-auto border-t border-neutral-800 p-4 sm:max-h-none sm:w-72 sm:border-t-0 sm:border-l"
+          className="max-h-[45dvh] w-full shrink-0 overflow-y-auto border-t border-neutral-800 p-4 sm:max-h-none sm:w-80 sm:border-t-0 sm:border-l"
           onClick={(event) => event.stopPropagation()}
         >
-          <div className="space-y-4 text-sm text-neutral-300">
-            <label className="block space-y-1.5">
-              <span className="flex items-center justify-between">
-                <span>强度</span>
-                <span className="tabular-nums text-neutral-400">
-                  {strength.toFixed(3)}
-                </span>
-              </span>
-              <input
-                className="w-full accent-neutral-100 disabled:opacity-50"
+          <div className="space-y-5 text-sm text-neutral-300">
+            <section className="space-y-3">
+              <h3 className="text-xs font-medium tracking-wide text-neutral-500 uppercase">
+                运动 motion
+              </h3>
+              <RangeControl
                 disabled={savePending}
+                display={values.strength.toFixed(3)}
+                label="强度 strength"
                 max={0.3}
                 min={0}
-                onChange={(event) => setStrength(Number(event.target.value))}
+                onChange={(value) => updateParam("strength", value)}
                 step={0.005}
-                type="range"
-                value={strength}
+                value={values.strength}
               />
-            </label>
-
-            <label className="block space-y-1.5">
-              <span className="flex items-center justify-between">
-                <span>焦点深度</span>
-                <span className="tabular-nums text-neutral-400">
-                  {focusDepth.toFixed(2)}
-                </span>
-              </span>
-              <input
-                className="w-full accent-neutral-100 disabled:opacity-50"
+              <RangeControl
                 disabled={savePending}
+                display={`${values.smoothing} ms`}
+                label="平滑 smoothing"
+                max={800}
+                min={0}
+                onChange={(value) => updateParam("smoothing", value)}
+                step={10}
+                value={values.smoothing}
+              />
+
+              <div className="space-y-1.5">
+                <span className="flex items-center justify-between gap-2">
+                  <span>触发 trigger</span>
+                  <span className="tabular-nums text-neutral-400">
+                    {values.trigger}
+                  </span>
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {TRIGGER_MODES.map((mode) => {
+                    const active = triggerModes(values.trigger).includes(mode);
+                    return (
+                      <button
+                        aria-pressed={active}
+                        className={segmentClass(active)}
+                        disabled={savePending}
+                        key={mode}
+                        onClick={() => toggleTrigger(mode)}
+                        type="button"
+                      >
+                        {mode}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <SegmentedControl
+                disabled={savePending}
+                label="触发目标 trigger-target"
+                onChange={(value) => updateParam("triggerTarget", value)}
+                options={[
+                  { value: "self", label: "self" },
+                  { value: "document", label: "document" },
+                ]}
+                value={values.triggerTarget}
+              />
+              <SegmentedControl
+                disabled={savePending}
+                label="空闲 idle"
+                onChange={(value) => updateParam("idle", value)}
+                options={[
+                  { value: "none", label: "none" },
+                  { value: "sway", label: "sway" },
+                ]}
+                value={values.idle}
+              />
+              <RangeControl
+                disabled={savePending}
+                display={values.multiplierX.toFixed(2)}
+                label="横向倍率 multiplier x"
+                max={2}
+                min={-2}
+                onChange={(value) => updateParam("multiplierX", value)}
+                step={0.25}
+                value={values.multiplierX}
+              />
+              <RangeControl
+                disabled={savePending}
+                display={values.multiplierY.toFixed(2)}
+                label="纵向倍率 multiplier y"
+                max={2}
+                min={-2}
+                onChange={(value) => updateParam("multiplierY", value)}
+                step={0.25}
+                value={values.multiplierY}
+              />
+            </section>
+
+            <section className="space-y-3">
+              <h3 className="text-xs font-medium tracking-wide text-neutral-500 uppercase">
+                外观 look
+              </h3>
+              <RangeControl
+                disabled={savePending}
+                display={values.focusDepth.toFixed(2)}
+                label="焦点深度 focus-depth"
                 max={1}
                 min={0}
-                onChange={(event) => setFocusDepth(Number(event.target.value))}
+                onChange={(value) => updateParam("focusDepth", value)}
                 step={0.01}
-                type="range"
-                value={focusDepth}
+                value={values.focusDepth}
               />
-            </label>
+              <SegmentedControl
+                disabled={savePending}
+                label="缩放 zoom"
+                onChange={(value) => updateParam("zoom", value)}
+                options={[
+                  { value: "auto", label: "auto" },
+                  { value: "fixed", label: "fixed" },
+                  { value: "none", label: "none" },
+                ]}
+                value={values.zoom}
+              />
+              <RangeControl
+                disabled={savePending}
+                display={
+                  values.focusBlur === 0 ? "off" : values.focusBlur.toFixed(2)
+                }
+                hint="仅 WebGPU"
+                label="景深模糊 focus-blur"
+                max={1}
+                min={0}
+                onChange={(value) => updateParam("focusBlur", value)}
+                step={0.05}
+                value={values.focusBlur}
+              />
+              <SegmentedControl
+                disabled={savePending}
+                hint="仅 WebGPU"
+                label="模糊时机 focus-blur-on"
+                onChange={(value) => updateParam("focusBlurOn", value)}
+                options={[
+                  { value: "always", label: "always" },
+                  { value: "hover", label: "hover" },
+                ]}
+                value={values.focusBlurOn}
+              />
+
+              <div className="flex items-center justify-between gap-3">
+                <span>禁用视差 disabled</span>
+                <button
+                  aria-pressed={values.disabled}
+                  className={segmentClass(values.disabled)}
+                  disabled={savePending}
+                  onClick={() => updateParam("disabled", !values.disabled)}
+                  type="button"
+                >
+                  {values.disabled ? "已禁用" : "未禁用"}
+                </button>
+              </div>
+            </section>
 
             <p className="text-xs text-neutral-400">
               {depthStatusText(depthStatus, depthError)}
@@ -301,7 +554,7 @@ export function ParallaxViewer({
             <div className="flex flex-wrap gap-2">
               <Button
                 disabled={savePending}
-                onClick={() => onSaveParams({ strength, focusDepth })}
+                onClick={() => onSaveParams(values)}
                 size="sm"
                 type="button"
                 variant="secondary"
@@ -311,8 +564,7 @@ export function ParallaxViewer({
               <Button
                 disabled={savePending}
                 onClick={() => {
-                  setStrength(DEFAULT_STRENGTH);
-                  setFocusDepth(DEFAULT_FOCUS_DEPTH);
+                  setValues({ ...DEFAULT_PARALLAX_PARAMS });
                   onSaveParams(null);
                 }}
                 size="sm"
@@ -322,7 +574,7 @@ export function ParallaxViewer({
                 恢复默认
               </Button>
               <Button
-                disabled={rebuildPending}
+                disabled={rebuildPending || savePending}
                 onClick={onRebuildDepth}
                 size="sm"
                 type="button"

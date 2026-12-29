@@ -1,8 +1,12 @@
-import type { PhotoDepth, PhotoParallax } from "@photo/shared";
+import {
+  type PhotoParallax,
+  parseStoredParallax,
+  type PhotoDepth as SharedPhotoDepth,
+} from "@photo/shared";
 import type { PhotoDepth as DbPhotoDepth } from "@prisma/client";
 
 /** DB PhotoDepth → shared 后台视图（日期转 ISO 字符串）。 */
-export function toPhotoDepth(depth: DbPhotoDepth): PhotoDepth {
+export function toPhotoDepth(depth: DbPhotoDepth): SharedPhotoDepth {
   return {
     id: depth.id,
     photoId: depth.photoId,
@@ -21,13 +25,21 @@ export function toPhotoDepth(depth: DbPhotoDepth): PhotoDepth {
   };
 }
 
-/** DB 照片视差列 → shared 视差参数（null 表示组件默认）。 */
-export function toPhotoParallax(photo: {
-  parallaxStrength: number | null;
-  parallaxFocusDepth: number | null;
-}): PhotoParallax {
+/** DB 照片 JSONB 视差参数 → shared 12 键视图（缺省 / 非法为 null）。 */
+export function toPhotoParallax(photo: { parallax: unknown }): PhotoParallax {
+  const stored = parseStoredParallax(photo.parallax);
   return {
-    strength: photo.parallaxStrength ?? null,
-    focusDepth: photo.parallaxFocusDepth ?? null,
+    strength: stored.strength ?? null,
+    focusDepth: stored.focusDepth ?? null,
+    smoothing: stored.smoothing ?? null,
+    trigger: stored.trigger ?? null,
+    triggerTarget: stored.triggerTarget ?? null,
+    idle: stored.idle ?? null,
+    multiplierX: stored.multiplierX ?? null,
+    multiplierY: stored.multiplierY ?? null,
+    zoom: stored.zoom ?? null,
+    focusBlur: stored.focusBlur ?? null,
+    focusBlurOn: stored.focusBlurOn ?? null,
+    disabled: stored.disabled ?? null,
   };
 }

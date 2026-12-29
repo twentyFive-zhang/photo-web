@@ -48,12 +48,183 @@ export const photoDepthSchema = z.object({
 });
 export type PhotoDepth = z.infer<typeof photoDepthSchema>;
 
-/** 照片视差可调参数（null = 组件默认 0.03 / 0.5）。 */
+/** 触发方式词序（规范顺序：hover → gyro → scroll；全不选 = auto）。 */
+const PARALLAX_TRIGGER_MODES = ["hover", "gyro", "scroll"] as const;
+
+/** 触发方式：`auto`，或 hover/gyro/scroll 的规范顺序空格组合（无重复）。 */
+export const parallaxTriggerSchema = z.string().refine((value) => {
+  if (value === "auto") {
+    return true;
+  }
+  const tokens = value.split(" ");
+  if (
+    tokens.some(
+      (token) => !(PARALLAX_TRIGGER_MODES as readonly string[]).includes(token),
+    )
+  ) {
+    return false;
+  }
+  const canonical = PARALLAX_TRIGGER_MODES.filter((mode) =>
+    tokens.includes(mode),
+  ).join(" ");
+  return canonical === value;
+}, "trigger 只能是 auto 或 hover/gyro/scroll 规范顺序组合");
+
+const parallaxTriggerTargetSchema = z.enum(["self", "document"]);
+const parallaxIdleSchema = z.enum(["none", "sway"]);
+const parallaxZoomSchema = z.enum(["auto", "fixed", "none"]);
+const parallaxFocusBlurOnSchema = z.enum(["always", "hover"]);
+
+/** 照片视差可调参数（null = 取应用默认 DEFAULT_PARALLAX_PARAMS）。 */
 export const photoParallaxSchema = z.object({
   strength: z.number().nullable(),
   focusDepth: z.number().nullable(),
+  smoothing: z.number().nullable(),
+  trigger: parallaxTriggerSchema.nullable(),
+  triggerTarget: parallaxTriggerTargetSchema.nullable(),
+  idle: parallaxIdleSchema.nullable(),
+  multiplierX: z.number().nullable(),
+  multiplierY: z.number().nullable(),
+  zoom: parallaxZoomSchema.nullable(),
+  focusBlur: z.number().nullable(),
+  focusBlurOn: parallaxFocusBlurOnSchema.nullable(),
+  disabled: z.boolean().nullable(),
 });
 export type PhotoParallax = z.infer<typeof photoParallaxSchema>;
+
+/** PATCH 内部形状：12 键全部可选可 null（值域校验带范围提示）。 */
+export const photoParallaxUpdateSchema = z.object({
+  strength: z
+    .number()
+    .min(0, "strength 范围 0–0.3")
+    .max(0.3, "strength 范围 0–0.3")
+    .nullable()
+    .optional(),
+  focusDepth: z
+    .number()
+    .min(0, "focusDepth 范围 0–1")
+    .max(1, "focusDepth 范围 0–1")
+    .nullable()
+    .optional(),
+  smoothing: z
+    .number()
+    .min(0, "smoothing 范围 0–800")
+    .max(800, "smoothing 范围 0–800")
+    .nullable()
+    .optional(),
+  trigger: parallaxTriggerSchema.nullable().optional(),
+  triggerTarget: parallaxTriggerTargetSchema.nullable().optional(),
+  idle: parallaxIdleSchema.nullable().optional(),
+  multiplierX: z
+    .number()
+    .min(-2, "multiplierX 范围 -2–2")
+    .max(2, "multiplierX 范围 -2–2")
+    .nullable()
+    .optional(),
+  multiplierY: z
+    .number()
+    .min(-2, "multiplierY 范围 -2–2")
+    .max(2, "multiplierY 范围 -2–2")
+    .nullable()
+    .optional(),
+  zoom: parallaxZoomSchema.nullable().optional(),
+  focusBlur: z
+    .number()
+    .min(0, "focusBlur 范围 0–1")
+    .max(1, "focusBlur 范围 0–1")
+    .nullable()
+    .optional(),
+  focusBlurOn: parallaxFocusBlurOnSchema.nullable().optional(),
+  disabled: z.boolean().nullable().optional(),
+});
+export type PhotoParallaxUpdate = z.infer<typeof photoParallaxUpdateSchema>;
+
+/** 逐键取默认值后的 12 项实际生效参数。 */
+export type ResolvedPhotoParallax = {
+  [K in keyof PhotoParallax]: NonNullable<PhotoParallax[K]>;
+};
+
+/** 应用默认（组件 0.3.3 DEFAULTS；用户指定 idle 默认 sway）。 */
+export const DEFAULT_PARALLAX_PARAMS: ResolvedPhotoParallax = {
+  strength: 0.03,
+  focusDepth: 0.5,
+  smoothing: 150,
+  trigger: "auto",
+  triggerTarget: "self",
+  idle: "sway",
+  multiplierX: 1,
+  multiplierY: 1,
+  zoom: "auto",
+  focusBlur: 0,
+  focusBlurOn: "always",
+  disabled: false,
+};
+
+/** 稀疏参数逐键 `??` 合并默认值（0 / false 是合法值，不能用 `||`）。 */
+export function resolvePhotoParallax(
+  params?: Partial<PhotoParallax> | null,
+): ResolvedPhotoParallax {
+  return {
+    strength: params?.strength ?? DEFAULT_PARALLAX_PARAMS.strength,
+    focusDepth: params?.focusDepth ?? DEFAULT_PARALLAX_PARAMS.focusDepth,
+    smoothing: params?.smoothing ?? DEFAULT_PARALLAX_PARAMS.smoothing,
+    trigger: params?.trigger ?? DEFAULT_PARALLAX_PARAMS.trigger,
+    triggerTarget:
+      params?.triggerTarget ?? DEFAULT_PARALLAX_PARAMS.triggerTarget,
+    idle: params?.idle ?? DEFAULT_PARALLAX_PARAMS.idle,
+    multiplierX: params?.multiplierX ?? DEFAULT_PARALLAX_PARAMS.multiplierX,
+    multiplierY: params?.multiplierY ?? DEFAULT_PARALLAX_PARAMS.multiplierY,
+    zoom: params?.zoom ?? DEFAULT_PARALLAX_PARAMS.zoom,
+    focusBlur: params?.focusBlur ?? DEFAULT_PARALLAX_PARAMS.focusBlur,
+    focusBlurOn: params?.focusBlurOn ?? DEFAULT_PARALLAX_PARAMS.focusBlurOn,
+    disabled: params?.disabled ?? DEFAULT_PARALLAX_PARAMS.disabled,
+  };
+}
+
+/** 解析 DB JSONB 稀疏参数：非对象 → {}；逐键校验，合法键保留，非法 / 未知键丢弃。 */
+export function parseStoredParallax(value: unknown): PhotoParallaxUpdate {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const record = value as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+  for (const [key, schema] of Object.entries(photoParallaxUpdateSchema.shape)) {
+    if (!Object.hasOwn(record, key)) {
+      continue;
+    }
+    const parsed = schema.safeParse(record[key]);
+    if (parsed.success && parsed.data !== undefined) {
+      result[key] = parsed.data;
+    }
+  }
+  return result as PhotoParallaxUpdate;
+}
+
+/**
+ * 合并存储的稀疏参数与 PATCH：
+ * null → null（全部恢复默认）；对象逐键 undefined 跳过 / null 删除 / 值写入；
+ * 结果空对象 → null。
+ */
+export function mergeStoredParallax(
+  current: unknown,
+  patch: PhotoParallaxUpdate | null,
+): PhotoParallaxUpdate | null {
+  if (patch === null) {
+    return null;
+  }
+  const next: Record<string, unknown> = { ...parseStoredParallax(current) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (value === null) {
+      delete next[key];
+    } else {
+      next[key] = value;
+    }
+  }
+  return Object.keys(next).length === 0 ? null : (next as PhotoParallaxUpdate);
+}
 
 /**
  * 后台照片视图。照片独立于专辑（ADR 0006）：albums 为成员关系摘要
@@ -87,24 +258,8 @@ export type Photo = z.infer<typeof photoSchema>;
 export const updatePhotoInputSchema = z.object({
   title: z.string().max(200, "标题最长 200 字").nullable().optional(),
   caption: z.string().max(2000, "说明最长 2000 字").nullable().optional(),
-  /** undefined 不改；null 两项全部重置为默认；对象里给出的键才改（值 null 表示重置该项）。 */
-  parallax: z
-    .object({
-      strength: z
-        .number()
-        .min(0, "strength 范围 0–0.3")
-        .max(0.3, "strength 范围 0–0.3")
-        .nullable()
-        .optional(),
-      focusDepth: z
-        .number()
-        .min(0, "focusDepth 范围 0–1")
-        .max(1, "focusDepth 范围 0–1")
-        .nullable()
-        .optional(),
-    })
-    .nullable()
-    .optional(),
+  /** undefined 不改；null 全部重置为默认；对象里给出的键才改（值 null 表示重置该项）。 */
+  parallax: photoParallaxUpdateSchema.nullable().optional(),
 });
 export type UpdatePhotoInput = z.infer<typeof updatePhotoInputSchema>;
 

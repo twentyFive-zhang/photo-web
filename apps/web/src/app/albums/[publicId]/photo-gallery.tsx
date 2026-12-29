@@ -98,22 +98,24 @@ export function PhotoGallery({
                 >
                   <ZoomIn size={15} />
                 </button>
-                {photo.depthUrl && display && (
-                  <button
-                    aria-label="视差渲染"
-                    className="rounded-full border border-neutral-700 bg-black/60 p-2 text-neutral-100 backdrop-blur transition-colors hover:border-neutral-400 hover:bg-black/80"
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setSelectedIndex(null);
-                      setParallaxIndex(index);
-                    }}
-                    title="视差渲染"
-                    type="button"
-                  >
-                    <Sparkles size={15} />
-                  </button>
-                )}
+                {photo.depthUrl &&
+                  display &&
+                  photo.parallax.disabled !== true && (
+                    <button
+                      aria-label="视差渲染"
+                      className="rounded-full border border-neutral-700 bg-black/60 p-2 text-neutral-100 backdrop-blur transition-colors hover:border-neutral-400 hover:bg-black/80"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedIndex(null);
+                        setParallaxIndex(index);
+                      }}
+                      title="视差渲染"
+                      type="button"
+                    >
+                      <Sparkles size={15} />
+                    </button>
+                  )}
               </div>
             </li>
           );
