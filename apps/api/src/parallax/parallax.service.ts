@@ -669,7 +669,7 @@ export class ParallaxService
 
   /**
    * 推理完成：仅当 revision 仍是当前代且记录仍在中间态才回写 READY 与元数据
-   * （条件 updateMany，不覆盖 READY/FAILED）。
+   * （条件 updateMany，不覆盖 READY/FAILED）；返回是否命中条件回写。
    * 未命中：新代已上位 → 不动文件（同路径 depth.png 由新代覆盖）；记录已随照片
    * 删除（updateMany 抛 P2025 或 findUnique 为空）→ 清理刚写入的文件。
    */
@@ -677,7 +677,7 @@ export class ParallaxService
     photoId: string,
     revision: number,
     result: DepthReadyResult,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let updated: number;
     try {
       const resultUpdate = await this.prisma.photoDepth.updateMany({
@@ -704,10 +704,10 @@ export class ParallaxService
         throw error;
       }
       await this.discardOrphanProduct(photoId, result.key);
-      return;
+      return false;
     }
     if (updated > 0) {
-      return;
+      return true;
     }
     const current = await this.prisma.photoDepth
       .findUnique({ where: { photoId }, select: { revision: true } })
@@ -720,6 +720,7 @@ export class ParallaxService
     if (current === null) {
       await this.discardOrphanProduct(photoId, result.key);
     }
+    return false;
   }
 
   /** 中间 attempt 失败：只更新 error 文案，状态保持 PROCESSING（仅中间态，不覆盖终态）。 */

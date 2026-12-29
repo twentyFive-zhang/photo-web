@@ -677,7 +677,7 @@ function ParallaxStatsSection() {
       <CardContent>
         {statsQuery.isPending ? (
           <p className="text-sm text-neutral-500">加载中…</p>
-        ) : statsQuery.isError ? (
+        ) : statsQuery.isError && !stats ? (
           <div className="space-y-2">
             <p className="text-sm text-neutral-500">
               加载失败：{statsQuery.error?.message ?? "未知错误"}
@@ -697,6 +697,12 @@ function ParallaxStatsSection() {
           </div>
         ) : stats ? (
           <div className="space-y-4 text-sm text-neutral-400">
+            {statsQuery.isError && (
+              <p className="text-xs text-red-400">
+                刷新失败，保留上次数据：
+                {statsQuery.error?.message ?? "未知错误"}
+              </p>
+            )}
             <div className="flex justify-end">
               <Button
                 disabled={statsQuery.isFetching}

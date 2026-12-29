@@ -81,7 +81,7 @@ export class ParallaxProcessor extends WorkerHost {
       const key = depthKey(photo.publicId);
       await this.storage.put(key, Buffer.from(result.png));
       const bytes = result.png.byteLength;
-      await this.parallax.markReady(photoId, revision, {
+      const applied = await this.parallax.markReady(photoId, revision, {
         key,
         width: result.width,
         height: result.height,
@@ -90,11 +90,17 @@ export class ParallaxProcessor extends WorkerHost {
         levels: DEPTH_LEVELS,
         resolution: DEPTH_RESOLUTION,
       });
-      const durationMs = Math.round(performance.now() - startedAt);
-      this.parallax.recordDepthJobSuccess(photoId, durationMs, bytes);
-      this.logger.log(
-        `深度预计算完成（${photoId} r${revision}）：耗时 ${durationMs}ms，深度图 ${bytes}B`,
-      );
+      if (applied) {
+        const durationMs = Math.round(performance.now() - startedAt);
+        this.parallax.recordDepthJobSuccess(photoId, durationMs, bytes);
+        this.logger.log(
+          `深度预计算完成（${photoId} r${revision}）：耗时 ${durationMs}ms，深度图 ${bytes}B`,
+        );
+      } else {
+        this.logger.warn(
+          `深度预计算跳过落库（${photoId} r${revision}）：状态已变更`,
+        );
+      }
     } catch (error) {
       const durationMs = Math.round(performance.now() - startedAt);
       this.parallax.recordDepthJobFailure(photoId, durationMs, error);

@@ -423,6 +423,33 @@ describe("ParallaxProcessor 深度预计算", () => {
     expect(stats.recent.succeeded).toBe(1);
   });
 
+  test("markReady 未命中落库（状态已变更）：不记录成功、不打完成日志", async () => {
+    const displayWebp = await makeDisplayWebp();
+    const depthPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 3]);
+    const { run, depthUpdates, storageWrites, parallax, logs, warns } =
+      makeHarness({
+        display: displayWebp,
+        inferenceResult: { width: 4, height: 3, png: depthPng },
+        // 抢占 PROCESSING 成功，但 READY 条件回写未命中（状态已变更/被删除）
+        updateManyCount: (args) => (args.data.status === "PROCESSING" ? 1 : 0),
+      });
+
+    await expect(run()).resolves.toBeUndefined();
+
+    expect(depthUpdates).toHaveLength(2);
+    expect(depthUpdates[1]?.data.status).toBe("READY");
+    expect(storageWrites).toHaveLength(1);
+    expect(logs.some((line) => line.includes("深度预计算完成"))).toBe(false);
+    expect(
+      warns.some((line) =>
+        line.includes("深度预计算跳过落库（photo-1 r0）：状态已变更"),
+      ),
+    ).toBe(true);
+    const stats = await parallax.getStats();
+    expect(stats.recent.total).toBe(0);
+    expect(stats.recent.succeeded).toBe(0);
+  });
+
   test("最终 attempt 推理失败：回写 FAILED + error（清旧元数据）并抛错", async () => {
     const displayWebp = await makeDisplayWebp();
     const { run, depthUpdates, storageWrites, parallax, warns } = makeHarness({

@@ -752,11 +752,17 @@ describe("ParallaxService 入队与恢复", () => {
       2,
       new Error("late attempt"),
     );
-    await service.markReady("photo-ready", 2, readyResult);
+    const readyOnReady = await service.markReady("photo-ready", 2, readyResult);
     await service.markFailed("photo-failed", 2, new Error("another"));
     await service.recordAttemptError("photo-failed", 2, new Error("attempt"));
-    await service.markReady("photo-failed", 2, readyResult);
+    const readyOnFailed = await service.markReady(
+      "photo-failed",
+      2,
+      readyResult,
+    );
 
+    expect(readyOnReady).toBe(false);
+    expect(readyOnFailed).toBe(false);
     expect(depthRows.get("photo-ready")).toMatchObject({
       status: "READY",
       key: "photos/pub-1/depth.png",
@@ -794,7 +800,7 @@ describe("ParallaxService 入队与恢复", () => {
       status: "QUEUED",
       error: "attempt boom",
     });
-    await service.markReady("photo-processing", 1, {
+    const readyApplied = await service.markReady("photo-processing", 1, {
       key: "photos/pub-1/depth.png",
       width: 4,
       height: 3,
@@ -805,6 +811,7 @@ describe("ParallaxService 入队与恢复", () => {
     });
     await service.markFailed("photo-queued", 1, new Error("final boom"));
 
+    expect(readyApplied).toBe(true);
     expect(depthRows.get("photo-processing")).toMatchObject({
       status: "READY",
       key: "photos/pub-1/depth.png",
@@ -830,7 +837,7 @@ describe("ParallaxService 入队与恢复", () => {
       photoDepthRecord: { revision: 3 },
     });
 
-    await service.markReady("photo-1", 2, {
+    const applied = await service.markReady("photo-1", 2, {
       key: "photos/pub-1/depth.png",
       width: 4,
       height: 3,
@@ -840,6 +847,7 @@ describe("ParallaxService 入队与恢复", () => {
       resolution: 518,
     });
 
+    expect(applied).toBe(false);
     expect(findUniqueArgs).toEqual([
       { where: { photoId: "photo-1" }, select: { revision: true } },
     ]);
@@ -851,7 +859,7 @@ describe("ParallaxService 入队与恢复", () => {
       updateManyError: makeP2025(),
     });
 
-    await service.markReady("photo-1", 2, {
+    const applied = await service.markReady("photo-1", 2, {
       key: "photos/pub-1/depth.png",
       width: 4,
       height: 3,
@@ -861,6 +869,7 @@ describe("ParallaxService 入队与恢复", () => {
       resolution: 518,
     });
 
+    expect(applied).toBe(false);
     expect(deletedKeys).toEqual(["photos/pub-1/depth.png"]);
   });
 
@@ -870,7 +879,7 @@ describe("ParallaxService 入队与恢复", () => {
       photoDepthRecord: null,
     });
 
-    await service.markReady("photo-1", 2, {
+    const applied = await service.markReady("photo-1", 2, {
       key: "photos/pub-1/depth.png",
       width: 4,
       height: 3,
@@ -880,6 +889,7 @@ describe("ParallaxService 入队与恢复", () => {
       resolution: 518,
     });
 
+    expect(applied).toBe(false);
     expect(deletedKeys).toEqual(["photos/pub-1/depth.png"]);
   });
 });
