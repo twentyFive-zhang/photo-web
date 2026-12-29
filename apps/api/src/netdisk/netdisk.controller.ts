@@ -41,6 +41,7 @@ import {
   sanitizeNetdiskName,
 } from "@photo/shared";
 import { diskStorage } from "multer";
+import { SuperAdmin } from "../auth/current-user.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduApiError, BaiduApiService } from "../baidu/baidu-api.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -76,7 +77,8 @@ const uploadStorage = diskStorage({
   },
 });
 
-/** 百度网盘母版同步：状态、手动扫描、全量推送、托管文件、直接管理。 */
+/** 百度网盘母版同步：状态、手动扫描、全量推送、托管文件、直接管理（全部仅超管，ADR 0008）。 */
+@SuperAdmin()
 @Controller("admin/netdisk")
 export class NetdiskController {
   constructor(

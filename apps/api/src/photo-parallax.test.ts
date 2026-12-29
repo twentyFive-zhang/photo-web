@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { AuthUser } from "@photo/shared";
 import {
   DEFAULT_PARALLAX_PARAMS,
   mergeStoredParallax,
@@ -59,6 +60,8 @@ interface PhotoRow {
   caption: string | null;
   originalKey: string;
   sha256: string;
+  tenantId: string;
+  tenant: { name: string };
   width: number;
   height: number;
   exif: unknown;
@@ -79,6 +82,8 @@ function makePhotoRow(overrides: Partial<PhotoRow> = {}): PhotoRow {
     caption: null,
     originalKey: "photos/pub-1/original.jpg",
     sha256: "sha-1",
+    tenantId: "tenant-main",
+    tenant: { name: "admin" },
     width: 1600,
     height: 1067,
     exif: null,
@@ -105,12 +110,24 @@ interface FindUniqueArgs {
   include?: unknown;
 }
 
+const TEST_USER: AuthUser = {
+  id: "user-1",
+  username: "admin",
+  role: "super_admin",
+  mustChangePassword: false,
+  tenantId: "tenant-main",
+  tenantName: "admin",
+};
+
 function makePhotoService() {
   const updates: PhotoUpdateArgs[] = [];
   const findUniqueCalls: FindUniqueArgs[] = [];
   const rows = new Map<string, PhotoRow>([["photo-1", makePhotoRow()]]);
   const prisma = {
     photo: {
+      findFirst: async (args: FindUniqueArgs) => {
+        return rows.get(args.where.id) ?? null;
+      },
       findUnique: async (args: FindUniqueArgs) => {
         findUniqueCalls.push(args);
         return rows.get(args.where.id) ?? null;
@@ -537,7 +554,9 @@ describe("PhotoService.update parallax JSONB 映射", () => {
       makePhotoRow({ parallax: { strength: 0.1, idle: "none" } }),
     );
 
-    const photo = await service.update("photo-1", { parallax: null });
+    const photo = await service.update(TEST_USER, "photo-1", {
+      parallax: null,
+    });
 
     expect(updates[0].data.parallax).toBe(Prisma.DbNull);
     expect(Object.keys(updates[0].data)).toEqual(["parallax"]);
@@ -547,7 +566,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
   test("对象单键：查当前值合并后写整块 JSONB", async () => {
     const { service, updates, findUniqueCalls } = makePhotoService();
 
-    const photo = await service.update("photo-1", {
+    const photo = await service.update(TEST_USER, "photo-1", {
       parallax: { strength: 0.12 },
     });
 
@@ -564,7 +583,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
       makePhotoRow({ parallax: { strength: 0.1, focusDepth: 0.8 } }),
     );
 
-    const photo = await service.update("photo-1", {
+    const photo = await service.update(TEST_USER, "photo-1", {
       parallax: { focusDepth: null },
     });
 
@@ -576,7 +595,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
     const { service, updates, rows } = makePhotoService();
     rows.set("photo-1", makePhotoRow({ parallax: { strength: 0.1 } }));
 
-    const photo = await service.update("photo-1", {
+    const photo = await service.update(TEST_USER, "photo-1", {
       parallax: { idle: "sway", disabled: true },
     });
 
@@ -592,7 +611,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
     const { service, updates, rows } = makePhotoService();
     rows.set("photo-1", makePhotoRow({ parallax: { strength: 0.1 } }));
 
-    const photo = await service.update("photo-1", {
+    const photo = await service.update(TEST_USER, "photo-1", {
       parallax: { strength: null },
     });
 
@@ -604,7 +623,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
   test("对象双键：合并写入", async () => {
     const { service, updates } = makePhotoService();
 
-    const photo = await service.update("photo-1", {
+    const photo = await service.update(TEST_USER, "photo-1", {
       parallax: { strength: 0.2, focusDepth: 0.7 },
     });
 
@@ -619,7 +638,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
   test("falsy 边界：strength 0 / disabled false / multiplierX 0 写入且保留", async () => {
     const { service, updates } = makePhotoService();
 
-    const photo = await service.update("photo-1", {
+    const photo = await service.update(TEST_USER, "photo-1", {
       parallax: { strength: 0, disabled: false, multiplierX: 0 },
     });
 
@@ -638,7 +657,9 @@ describe("PhotoService.update parallax JSONB 映射", () => {
       makePhotoRow({ parallax: { strength: 0.1, focusDepth: 0.8 } }),
     );
 
-    const photo = await service.update("photo-1", { title: "新标题" });
+    const photo = await service.update(TEST_USER, "photo-1", {
+      title: "新标题",
+    });
 
     expect(updates[0].data).toStrictEqual({ title: "新标题" });
     expect("parallax" in updates[0].data).toBe(false);
@@ -652,7 +673,9 @@ describe("PhotoService.update parallax JSONB 映射", () => {
     const { service, updates } = makePhotoService();
 
     await expect(
-      service.update("missing-photo", { parallax: { idle: "sway" } }),
+      service.update(TEST_USER, "missing-photo", {
+        parallax: { idle: "sway" },
+      }),
     ).rejects.toThrow("照片不存在");
     expect(updates).toHaveLength(0);
   });
@@ -664,7 +687,7 @@ describe("PhotoService.update parallax JSONB 映射", () => {
       makePhotoRow({ parallax: { strength: 0.25, focusDepth: 0.75 } }),
     );
 
-    const photo = await service.get("photo-1");
+    const photo = await service.get(TEST_USER, "photo-1");
 
     expect(photo.parallax).toEqual(
       fullParallax({ strength: 0.25, focusDepth: 0.75 }),
@@ -676,6 +699,7 @@ describe("AlbumService / FeaturedService 输出 parallax", () => {
   test("toPublicAlbum（经 getPublic）：每张照片含 parallax 且恒为 12 键对象", async () => {
     const albumRow = {
       publicId: "album-1",
+      tenant: { name: "admin" },
       title: "测试专辑",
       description: null,
       publishedAt: new Date("2026-01-01T00:00:00.000Z"),
@@ -735,7 +759,11 @@ describe("AlbumService / FeaturedService 输出 parallax", () => {
   test("后台 getPhotos 行映射含 parallax", async () => {
     const prisma = {
       album: {
-        findUnique: async () => ({ id: "album-1", publishedAt: null }),
+        findFirst: async () => ({
+          id: "album-1",
+          tenantId: "tenant-main",
+          publishedAt: null,
+        }),
       },
       albumPhoto: {
         findMany: async () => [
@@ -756,7 +784,7 @@ describe("AlbumService / FeaturedService 输出 parallax", () => {
     };
     const service = new AlbumService(prisma as never, {} as never);
 
-    const rows = await service.getPhotos("album-1");
+    const rows = await service.getPhotos(TEST_USER, "album-1");
 
     expect(rows).toHaveLength(1);
     expect(rows[0].sortOrder).toBe(3);

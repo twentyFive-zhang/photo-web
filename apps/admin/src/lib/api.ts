@@ -8,7 +8,12 @@ export class ApiError extends Error {
   }
 }
 
-/** 统一 API 客户端：走 vite proxy（/api → API）；后台零登录，无需附带凭据。 */
+const LOGIN_PATH = "/admin/login";
+
+/**
+ * 统一 API 客户端：走 vite proxy（/api → API），同源 cookie 携带 session
+ * （ADR 0008 内置登录）。除登录接口外收到 401 时跳回登录页。
+ */
 export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
@@ -16,6 +21,7 @@ export async function apiFetch<T>(
   const isFormData = init?.body instanceof FormData;
   const res = await fetch(`/api${path}`, {
     ...init,
+    credentials: "same-origin",
     ...(isFormData
       ? {}
       : { headers: { "content-type": "application/json", ...init?.headers } }),
@@ -30,6 +36,14 @@ export async function apiFetch<T>(
     : null;
 
   if (!res.ok) {
+    // 登录失败（401）由登录页自行展示错误；其他接口 401 = 会话失效 → 回登录页
+    if (
+      res.status === 401 &&
+      path !== "/admin/auth/login" &&
+      !window.location.pathname.replace(/\/+$/, "").endsWith("/login")
+    ) {
+      window.location.assign(LOGIN_PATH);
+    }
     const message =
       (data as { message?: string } | null)?.message ??
       `请求失败（HTTP ${res.status}）`;

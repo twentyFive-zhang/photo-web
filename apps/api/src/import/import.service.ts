@@ -14,6 +14,7 @@ import type {
   ImportJob as DbImportJob,
 } from "@prisma/client";
 import type { Queue } from "bullmq";
+import { getMainTenantId } from "../auth/tenant.util.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduApiService } from "../baidu/baidu-api.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -98,8 +99,10 @@ export class ImportService {
       throw new BadRequestException("尚未连接百度网盘");
     }
     if (input.albumId) {
-      const album = await this.prisma.album.findUnique({
-        where: { id: input.albumId },
+      // ADR 0008：超管网盘导入的照片归主租户——附带专辑只能是主租户专辑
+      const mainTenantId = await getMainTenantId(this.prisma);
+      const album = await this.prisma.album.findFirst({
+        where: { id: input.albumId, tenantId: mainTenantId },
         select: { id: true },
       });
       if (!album) {

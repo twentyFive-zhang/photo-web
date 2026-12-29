@@ -14,6 +14,7 @@ import type {
   BaiduConnectionStatus,
   BaiduDirectoryListing,
 } from "@photo/shared";
+import { Public, SuperAdmin } from "../auth/current-user.js";
 import type { Env } from "../config/env.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduApiError, BaiduApiService } from "./baidu-api.service.js";
@@ -25,6 +26,8 @@ import { baiduRootOf } from "./baidu-paths.js";
 /** 百度 OAuth state 有效期：10 分钟。 */
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
+/** 百度网盘授权与浏览仅超管；OAuth 回调免登录（ADR 0008 免登录四接口之一）。 */
+@SuperAdmin()
 @Controller("admin/baidu")
 export class BaiduController {
   /** 进程内待校验的 OAuth state → 签发时间（毫秒）。 */
@@ -63,6 +66,7 @@ export class BaiduController {
   }
 
   /** 授权回调：校验 state → 换 token → uinfo 验证 → 落库 → 回后台。 */
+  @Public()
   @Get("callback")
   @Redirect()
   async callback(

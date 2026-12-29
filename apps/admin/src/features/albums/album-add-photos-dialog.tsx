@@ -30,6 +30,7 @@ import {
   useNetdiskTreeNodes,
 } from "@/features/netdisk/netdisk-tree";
 import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { PhotoPickerGrid } from "./photo-picker-grid";
 
 /**
@@ -42,18 +43,25 @@ import { PhotoPickerGrid } from "./photo-picker-grid";
  */
 export function AlbumAddPhotosDialog({
   albumId,
+  albumTenantId,
   memberIds,
   open,
   onOpenChange,
   onChanged,
 }: {
   albumId: string;
+  /** 专辑归属租户（超管挑图只列同租户照片，照片不能跨租户入专辑）。 */
+  albumTenantId: string;
   /** 当前专辑成员 photoId 集合（打勾展示 + 提交后刷新）。 */
   memberIds: Set<string>;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onChanged: () => void;
 }) {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === "super_admin";
+  // 照片只能加入同租户专辑：网盘导入归主租户，故仅超管且专辑属主租户时可从网盘选
+  const canPickFromNetdisk = isSuperAdmin && albumTenantId === user?.tenantId;
   const [tab, setTab] = useState<"library" | "upload" | "netdisk">("library");
 
   // 网盘选 tab 的连接状态（tab 级查询；未连接时展示引导）
@@ -66,10 +74,19 @@ export function AlbumAddPhotosDialog({
     onOpenChange(false);
   }
 
+  // 普通租户只留「照片库」「本机上传」两个 tab（ADR 0008 隐藏「网盘选」）
   const tabs = [
     { icon: Images, id: "library" as const, label: "照片库" },
     { icon: HardDriveUpload, id: "upload" as const, label: "本机上传" },
-    { icon: CloudDownload, id: "netdisk" as const, label: "网盘选" },
+    ...(canPickFromNetdisk
+      ? [
+          {
+            icon: CloudDownload,
+            id: "netdisk" as const,
+            label: "网盘选",
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -106,6 +123,7 @@ export function AlbumAddPhotosDialog({
         {tab === "library" && (
           <LibraryTab
             albumId={albumId}
+            albumTenantId={albumTenantId}
             memberIds={memberIds}
             onChanged={onChanged}
             onClose={close}
@@ -116,7 +134,7 @@ export function AlbumAddPhotosDialog({
         <div className={tab === "upload" ? "contents" : "hidden"}>
           <UploadTab albumId={albumId} onChanged={onChanged} onClose={close} />
         </div>
-        {tab === "netdisk" && (
+        {tab === "netdisk" && canPickFromNetdisk && (
           <NetdiskTab
             albumId={albumId}
             onClose={close}
@@ -132,24 +150,35 @@ export function AlbumAddPhotosDialog({
 /** 照片库 tab：勾选已有照片 → 写入成员关系（原挑图弹窗的确认逻辑）。 */
 function LibraryTab({
   albumId,
+  albumTenantId,
   memberIds,
   open,
   onChanged,
   onClose,
 }: {
   albumId: string;
+  albumTenantId: string;
   memberIds: Set<string>;
   open: boolean;
   onChanged: () => void;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
+  const scopedTenantId =
+    user?.role === "super_admin" && albumTenantId ? albumTenantId : undefined;
+
   const photosQuery = useQuery({
-    queryKey: ["photos"],
-    queryFn: () => apiFetch<Photo[]>("/admin/photos"),
+    queryKey: ["photos", scopedTenantId ?? "all"],
+    queryFn: () =>
+      apiFetch<Photo[]>(
+        scopedTenantId
+          ? `/admin/photos?tenantId=${encodeURIComponent(scopedTenantId)}`
+          : "/admin/photos",
+      ),
     enabled: open,
   });
 

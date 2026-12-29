@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { Processor, WorkerHost } from "@nestjs/bullmq";
 import { ConflictException, Logger } from "@nestjs/common";
-import type { ImportItemStatus } from "@photo/shared";
+import type { AuthUser, ImportItemStatus } from "@photo/shared";
+import { MAIN_TENANT_NAME } from "@photo/shared";
 import type { Job } from "bullmq";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { AlbumService } from "../album/album.service.js";
+import { getMainTenantId } from "../auth/tenant.util.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { BaiduDownloadService } from "../baidu/baidu-download.service.js";
 import {
@@ -68,6 +70,8 @@ export class ImportProcessor extends WorkerHost {
       return;
     }
 
+    // ADR 0008：超管网盘导入的照片归主租户
+    const mainTenantId = await getMainTenantId(this.prisma);
     for (const item of dbJob.items.filter(
       (entry) => entry.status === "PENDING",
     )) {
@@ -76,6 +80,7 @@ export class ImportProcessor extends WorkerHost {
         item.id,
         Number(item.sourceFileId),
         dbJob.albumId,
+        mainTenantId,
       );
     }
 
@@ -87,6 +92,7 @@ export class ImportProcessor extends WorkerHost {
     itemId: string,
     fsId: number,
     albumId: string | null,
+    mainTenantId: string,
   ): Promise<void> {
     // buffer 提到 try 外：catch 内的去重命中分支要按内容找已有照片
     let buffer: Buffer | undefined;
@@ -108,7 +114,9 @@ export class ImportProcessor extends WorkerHost {
       // 网盘导入（ADR 0005/0006）：原件本就在网盘——拉一次 buffer 只生成变体，
       // 不落本地原件、不入 staging、不触发推送；直接回写 fsid 索引与路径缓存。
       // ADR 0007：任务附带 albumId 时，成功后由 attachToAlbum 自动纳入专辑。
-      const photo = await this.photoService.createPhotoFromBuffer(buffer);
+      const photo = await this.photoService.createPhotoFromBuffer(buffer, {
+        tenantId: mainTenantId,
+      });
       await this.prisma.photo.update({
         where: { id: photo.id },
         data: {
@@ -116,7 +124,7 @@ export class ImportProcessor extends WorkerHost {
           netdiskPath: path,
         },
       });
-      await this.attachToAlbum(albumId, photo.id);
+      await this.attachToAlbum(mainTenantId, albumId, photo.id);
 
       await this.prisma.importItem.update({
         where: { id: itemId },
@@ -136,9 +144,9 @@ export class ImportProcessor extends WorkerHost {
       // 未附带专辑时维持原 SKIPPED 语义。去重命中不回写 fsid——旧照片可能
       // 已有别的网盘映射或本地暂存原件，这里只管纳入。
       if (error instanceof ConflictException && albumId && buffer) {
-        const duplicate = await this.findDuplicatePhoto(buffer);
+        const duplicate = await this.findDuplicatePhoto(mainTenantId, buffer);
         if (duplicate) {
-          await this.attachToAlbum(albumId, duplicate.id);
+          await this.attachToAlbum(mainTenantId, albumId, duplicate.id);
           await this.prisma.importItem
             .update({
               where: { id: itemId },
@@ -248,14 +256,26 @@ export class ImportProcessor extends WorkerHost {
    * （照片保留、无成员行、任务不判失败），只记 warning。未附带专辑时空操作。
    */
   private async attachToAlbum(
+    tenantId: string,
     albumId: string | null,
     photoId: string,
   ): Promise<void> {
     if (!albumId) {
       return;
     }
+    // 导入任务在后台以主租户身份执行（照片归主租户、附带专辑只能是主租户专辑）
+    const importUser: AuthUser = {
+      id: "import-processor",
+      username: MAIN_TENANT_NAME,
+      role: "super_admin",
+      mustChangePassword: false,
+      tenantId,
+      tenantName: MAIN_TENANT_NAME,
+    };
     try {
-      await this.albumService.addPhotos(albumId, { photoIds: [photoId] });
+      await this.albumService.addPhotos(importUser, albumId, {
+        photoIds: [photoId],
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
@@ -264,13 +284,14 @@ export class ImportProcessor extends WorkerHost {
     }
   }
 
-  /** 按内容 sha256 找已存在的照片（去重命中时纳入旧照片用）。 */
+  /** 按内容 sha256 找主租户内已存在的照片（去重命中时纳入旧照片用）。 */
   private async findDuplicatePhoto(
+    tenantId: string,
     buffer: Buffer,
   ): Promise<{ id: string } | null> {
     const sha256 = createHash("sha256").update(buffer).digest("hex");
     return this.prisma.photo.findUnique({
-      where: { sha256 },
+      where: { tenantId_sha256: { tenantId, sha256 } },
       select: { id: true },
     });
   }

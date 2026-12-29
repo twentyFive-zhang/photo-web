@@ -78,6 +78,7 @@ async function AlbumContent({
         {album.title}
       </h1>
       <p className="text-sm text-neutral-500">
+        {album.author ? `作者 @${album.author} · ` : ""}
         {album.photos.length} 张照片
         {album.publishedAt
           ? ` · ${new Date(album.publishedAt).toLocaleDateString("zh-CN")}`

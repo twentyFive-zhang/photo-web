@@ -91,7 +91,10 @@ async function LatestAlbums() {
 
   let albums: PublicAlbumSummary[] = [];
   try {
-    albums = (await fetchApi<PublicAlbumSummary[]>("/albums")).slice(0, 4);
+    // 首页「最新专辑」只展示主租户（作者标识为 null，ADR 0008）
+    albums = (await fetchApi<PublicAlbumSummary[]>("/albums"))
+      .filter((album) => album.author === null)
+      .slice(0, 4);
   } catch {
     // API 不可用时隐藏区块
     return null;
