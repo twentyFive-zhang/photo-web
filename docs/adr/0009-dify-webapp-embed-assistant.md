@@ -29,3 +29,10 @@
 - 构建期 env：换 app/token 需重新构建 admin。
 
 2026-12-29 经 grilling 决策会确定全部分支（WebApp 嵌入轮 Q9–Q14 拍板）；实现随本 ADR 同步落地。
+
+## 实现注记（JIANGLIUER-538）
+
+- 前端实现：`apps/admin/src/lib/dify-chat.ts`（env 解析、config 组装、注入/清理控制器与浏览器 DOM 适配）、`apps/admin/src/lib/use-dify-chat-widget.ts`（`useDifyChatWidget(user)` 在 `AdminShell` 挂载，登录页在 user 为空时 `cleanupDifyChatWidget()` 清理），单测 `apps/admin/src/lib/dify-chat.test.ts`。清理范围：气泡按钮/窗口 DOM、embed 注入的 `<style>`、`<script>` 标签与 `window.difyChatbotConfig`。
+- `window.difyChatbotConfig` 在决策字段之外补 `dynamicScript: true`：实测现网 `embed.min.js` 以 `p?.dynamicScript ? e() : document.body.onload = e` 选择初始化时机，后台 SPA 运行时动态插入脚本时 body load 早已触发，不置该标志气泡不会初始化（未改 ADR 决策字段语义，仅动态插入必需开关）。
+- 昵称修订（JIANGLIUER-540）：`inputs` 为 `{ username, nickname }`，`username` 与 `systemVariables.user_id` 仍取 `user.username`（稳定标识），`nickname` 取 `user.nickname || user.username`（空/纯空白回落用户名）。
+- chatflow 侧前置（已完成，2026-12-29）：Dify 编辑器给「开始」节点新增隐藏输入变量 `username`、`nickname`（均 text-input、Hidden、非必填）并重新发布；prompt 当前未引用这两个变量，后续如需展示称呼可引用 `{{#start.nickname#}}` 再发布。

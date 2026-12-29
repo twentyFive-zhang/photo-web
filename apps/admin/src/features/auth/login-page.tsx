@@ -15,7 +15,7 @@ import {
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { LogIn, Ticket, UserPlus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,7 @@ import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Redirect } from "@/lib/redirect";
+import { cleanupDifyChatWidget } from "@/lib/use-dify-chat-widget";
 
 function landingPath(user: AuthUser): "/change-password" | "/albums" {
   return user.mustChangePassword ? "/change-password" : "/albums";
@@ -47,6 +48,14 @@ function landingPath(user: AuthUser): "/change-password" | "/albums" {
 export function LoginPage() {
   const { user, isLoading } = useAuth();
   const [mode, setMode] = useState<"login" | "register">("login");
+
+  // 登录页不展示聊天助手：未登录时兜底清理气泡/脚本/配置（ADR 0009），
+  // 登出、登出竞态、会话失效等路径统一在此清理，确保登录页无气泡残留。
+  useEffect(() => {
+    if (!user) {
+      cleanupDifyChatWidget();
+    }
+  }, [user]);
 
   if (isLoading) {
     return (
