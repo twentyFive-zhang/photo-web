@@ -79,17 +79,19 @@ export function PhotoGallery({
 
   return (
     <>
-      {ready && hasCapable && (
-        <div className="mb-3 flex justify-end">
-          <Button
-            className="h-8 rounded-full border border-neutral-800 px-3 text-xs text-neutral-300 hover:border-neutral-500 hover:bg-neutral-800 dark:hover:bg-neutral-800 hover:text-neutral-100"
-            onClick={() => setEffectEnabled(!effectEnabled)}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            {effectEnabled ? "关闭效果" : "开启效果"}
-          </Button>
+      {hasCapable && (
+        <div className="mb-3 flex h-8 justify-end">
+          {ready && (
+            <Button
+              className="h-8 rounded-full border border-neutral-800 px-3 text-xs text-neutral-300 hover:border-neutral-500 hover:bg-neutral-800 dark:hover:bg-neutral-800 hover:text-neutral-100"
+              onClick={() => setEffectEnabled(!effectEnabled)}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              {effectEnabled ? "关闭效果" : "开启效果"}
+            </Button>
+          )}
         </div>
       )}
 
