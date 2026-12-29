@@ -10,11 +10,16 @@ declare module "react" {
         src?: string;
         "src-depth"?: string;
         alt?: string;
+        width?: number | string;
+        height?: number | string;
+        loading?: "eager" | "lazy";
         strength?: number | string;
         "focus-depth"?: number | string;
         smoothing?: number | string;
         trigger?: string;
         "trigger-target"?: string;
+        "trigger-hover-target"?: string;
+        "trigger-scroll-target"?: string;
         idle?: string;
         multiplier?: number | string;
         zoom?: string;
