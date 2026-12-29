@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Param,
@@ -9,6 +10,7 @@ import {
 import type {
   BatchRebuildDepthInput,
   BatchRebuildDepthResult,
+  ParallaxStats,
   PhotoDepth,
 } from "@photo/shared";
 import { batchRebuildDepthInputSchema } from "@photo/shared";
@@ -39,6 +41,13 @@ export class ParallaxController {
     body: BatchRebuildDepthInput,
   ): Promise<BatchRebuildDepthResult> {
     return this.parallaxService.rebuildDepthBatch(user, body);
+  }
+
+  /** 深度任务可观测性统计（仅超管）：深度库存量/占用、队列深度、最近执行指标。 */
+  @SuperAdmin()
+  @Get("parallax/stats")
+  stats(): Promise<ParallaxStats> {
+    return this.parallaxService.getStats();
   }
 
   /** 强制重算单张照片深度图并入队，返回 depth 状态（管理工具，仅超管）。 */

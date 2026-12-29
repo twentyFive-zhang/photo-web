@@ -762,12 +762,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               ? () => rebuildDepthMutation.mutate(parallaxPhoto.id)
               : undefined
           }
-          onSaveParams={(params) =>
-            saveParallaxMutation.mutate({
+          onSaveParams={async (params) => {
+            await saveParallaxMutation.mutateAsync({
               photoId: parallaxPhoto.id,
               params,
-            })
-          }
+            });
+          }}
           params={parallaxPhoto.parallax ?? null}
           rebuildPending={rebuildDepthMutation.isPending}
           savePending={saveParallaxMutation.isPending}

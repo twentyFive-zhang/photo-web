@@ -6,6 +6,10 @@ import {
   DEFAULT_PARALLAX_PARAMS,
   mergeStoredParallax,
   type PhotoParallax,
+  parallaxDepthStatsSchema,
+  parallaxQueueStatsSchema,
+  parallaxRecentJobSchema,
+  parallaxStatsSchema,
   parseStoredParallax,
   resolvePhotoParallax,
   updatePhotoInputSchema,
@@ -932,6 +936,129 @@ describe("batchRebuildDepthInputSchema / batchRebuildDepthResultSchema 校验（
     ).toBe(false);
     expect(
       batchRebuildDepthResultSchema.safeParse({ queued: 1, failed: 0 }).success,
+    ).toBe(false);
+  });
+});
+
+describe("parallaxStatsSchema 与子 schema 校验（M4 可观测性）", () => {
+  const VALID_STATS = {
+    depth: {
+      total: 6,
+      queued: 2,
+      processing: 1,
+      ready: 2,
+      failed: 1,
+      bytes: 2048,
+    },
+    queue: { waiting: 1, active: 1, delayed: 0, failed: 3 },
+    recent: {
+      window: 100,
+      total: 3,
+      succeeded: 2,
+      failed: 1,
+      successRate: 2 / 3,
+      avgDurationMs: 1200,
+      p95DurationMs: 2000,
+      lastFailure: {
+        at: "2026-12-29T00:00:00.000Z",
+        photoId: "photo-1",
+        error: "模型加载失败",
+      },
+    },
+  };
+
+  test("parallaxStatsSchema：完整汇总与 queue=null / 指标 null 降级均合法", () => {
+    expect(parallaxStatsSchema.parse(VALID_STATS)).toEqual(VALID_STATS);
+    expect(
+      parallaxStatsSchema.safeParse({
+        ...VALID_STATS,
+        queue: null,
+        recent: {
+          window: 100,
+          total: 0,
+          succeeded: 0,
+          failed: 0,
+          successRate: null,
+          avgDurationMs: null,
+          p95DurationMs: null,
+          lastFailure: null,
+        },
+      }).success,
+    ).toBe(true);
+  });
+
+  test("parallaxStatsSchema：负数/越界成功率/缺字段拒绝", () => {
+    expect(
+      parallaxStatsSchema.safeParse({
+        ...VALID_STATS,
+        depth: { ...VALID_STATS.depth, bytes: -1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      parallaxStatsSchema.safeParse({
+        ...VALID_STATS,
+        queue: { ...VALID_STATS.queue, waiting: 1.5 },
+      }).success,
+    ).toBe(false);
+    expect(
+      parallaxStatsSchema.safeParse({
+        ...VALID_STATS,
+        recent: { ...VALID_STATS.recent, successRate: 1.2 },
+      }).success,
+    ).toBe(false);
+    expect(
+      parallaxStatsSchema.safeParse({
+        ...VALID_STATS,
+        recent: { ...VALID_STATS.recent, successRate: -0.1 },
+      }).success,
+    ).toBe(false);
+    expect(
+      parallaxStatsSchema.safeParse({
+        depth: VALID_STATS.depth,
+        queue: VALID_STATS.queue,
+      }).success,
+    ).toBe(false);
+  });
+
+  test("子 schema：depth/queue/recentJob 形状与边界", () => {
+    expect(parallaxDepthStatsSchema.safeParse(VALID_STATS.depth).success).toBe(
+      true,
+    );
+    expect(
+      parallaxDepthStatsSchema.safeParse({ ...VALID_STATS.depth, total: -1 })
+        .success,
+    ).toBe(false);
+    expect(parallaxQueueStatsSchema.safeParse(VALID_STATS.queue).success).toBe(
+      true,
+    );
+    expect(
+      parallaxQueueStatsSchema.safeParse({ waiting: 0, active: 0 }).success,
+    ).toBe(false);
+    expect(
+      parallaxRecentJobSchema.safeParse({
+        at: "2026-12-29T00:00:00.000Z",
+        photoId: "photo-1",
+        ok: true,
+        durationMs: 150,
+        error: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      parallaxRecentJobSchema.safeParse({
+        at: "2026-12-29T00:00:00.000Z",
+        photoId: "photo-1",
+        ok: false,
+        durationMs: -5,
+        error: "boom",
+      }).success,
+    ).toBe(false);
+    expect(
+      parallaxRecentJobSchema.safeParse({
+        at: "2026-12-29T00:00:00.000Z",
+        photoId: "photo-1",
+        ok: false,
+        durationMs: 5,
+      }).success,
     ).toBe(false);
   });
 });
