@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   Res,
 } from "@nestjs/common";
@@ -15,6 +16,7 @@ import type {
   ChangePasswordInput,
   LoginInput,
   RegisterInput,
+  UpdateProfileInput,
   VerifyInviteInput,
   VerifyInviteResult,
 } from "@photo/shared";
@@ -26,6 +28,7 @@ import {
   registerInputSchema,
   SESSION_COOKIE_NAME,
   SESSION_TTL_DAYS,
+  updateProfileInputSchema,
   verifyInviteInputSchema,
 } from "@photo/shared";
 import type { Response } from "express";
@@ -117,11 +120,22 @@ export class AuthController {
     return {
       id: user.id,
       username: user.username,
+      nickname: user.nickname,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
       tenantId: user.tenantId,
       tenantName: user.tenantName,
     };
+  }
+
+  /** 修改本人昵称（空串 = 清除）；仅本人可改，首次改密前由守卫拦截 403。 */
+  @Patch("profile")
+  updateProfile(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(updateProfileInputSchema))
+    body: UpdateProfileInput,
+  ): Promise<AuthUser> {
+    return this.authService.updateProfile(user, body);
   }
 
   /** 修改密码（需旧密码）；改密后踢该账号其他 session，当前保留。 */

@@ -267,6 +267,7 @@ export class ImportProcessor extends WorkerHost {
     const importUser: AuthUser = {
       id: "import-processor",
       username: MAIN_TENANT_NAME,
+      nickname: null,
       role: "super_admin",
       mustChangePassword: false,
       tenantId,

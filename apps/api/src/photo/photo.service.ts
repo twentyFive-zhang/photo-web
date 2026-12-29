@@ -33,7 +33,7 @@ import type { GeneratedRendition } from "./photo-processing.service.js";
 import { PhotoProcessingService } from "./photo-processing.service.js";
 
 const photoInclude = {
-  tenant: { select: { name: true } },
+  tenant: { select: { name: true, nickname: true } },
   renditions: true,
   depth: true,
   tags: { include: { tag: true } },
@@ -66,6 +66,7 @@ function toPhoto(photo: PhotoWithRelations): Photo {
     sha256: photo.sha256,
     tenantId: photo.tenantId,
     ownerUsername: photo.tenant.name,
+    ownerNickname: photo.tenant.nickname,
     width: photo.width,
     height: photo.height,
     exif: (photo.exif as Photo["exif"]) ?? null,

@@ -1,4 +1,4 @@
-# 租户后台 Dify WebApp 聊天助手：脚本嵌入 + 前端注入租户用户名
+# 租户后台 Dify WebApp 聊天助手：脚本嵌入 + 前端注入租户用户名与昵称
 
 在照片站多租户（ADR 0008）基础上，为所有已登录租户（含超管）提供 Dify chatflow 聊天入口：直接复用已建好的 Dify WebApp，不走照片站后端 `/v1` 代理。
 
@@ -7,14 +7,15 @@
 - **复用已有 Dify chatflow app**「你在找我吗」（`advanced-chat`；WebApp token `fzjw6WEGnZ4HVFSp`，链接 `https://dify.jiangliuer.online/chat/fzjw6WEGnZ4HVFSp`），采用 Dify「嵌入网站」第二种方式 **scripts 脚本嵌入**（`embed.min.js` + `window.difyChatbotConfig`）在后台全局加载右下角悬浮聊天气泡。
 - **全局加载范围**：admin SPA 内所有已登录租户（含超管）在任意后台页面可见；未登录/登出不加载；不新增导航页/路由（此前的「AI 助手页」由全局悬浮气泡取代）。
 - **HTTPS 与 URL**：base URL 必须 `https://dify.jiangliuer.online`（后台为 HTTPS，http 会被浏览器混合内容拦截）；`routeSegment: 'chat'`；token 即 WebApp token。
-- **用户名注入**：登录后从 `GET /admin/auth/me`（`AuthUser.username`，小写租户名）取值，在注入脚本前写：
-  - `window.difyChatbotConfig = { token, baseUrl, routeSegment: 'chat', inputs: { username }, systemVariables: { user_id: username } }`
-  - 再动态插入 `<script src="{baseUrl}/embed.min.js" id="{token}" defer>`；登出时清理气泡 DOM/脚本/全局配置（或跳 `/login` 整页重建）；超管登录同样注入 `admin`；未配置 env 不加载。
-- **chatflow 侧改动**（Dify 编辑器手工，用户/超管操作）：给「开始」节点新增输入变量 `username`（text-input、设为隐藏 Hidden），prompt 里引用 `{{#start.username#}}`（也可同时用 `{{#sys.user_id#}}`）；改完**重新发布**——当前已发布版本开始节点 `variables: []`，嵌入传 inputs 不会生效。
+- **用户名与昵称注入**：登录后从 `GET /admin/auth/me` 取值（ADR 0008 修订：`nickname` 为租户展示昵称，可能为 `null`），在注入脚本前写：
+  - `window.difyChatbotConfig = { token, baseUrl, routeSegment: 'chat', inputs: { username, nickname: nickname || username }, systemVariables: { user_id: username } }`
+  - `username` / `systemVariables.user_id` 仍为稳定小写租户名（作标识）；`nickname` 为展示称呼，未设置时回落用户名（`displayNameOf`）。
+  - 再动态插入 `<script src="{baseUrl}/embed.min.js" id="{token}" defer>`；登出时清理气泡 DOM/脚本/全局配置（或跳 `/login` 整页重建）；超管登录同样注入 `admin`（昵称回落 `admin`）；未配置 env 不加载。
+- **chatflow 侧改动**（已完成，2026-12-29）：开始节点新增隐藏输入变量 `username` 与 `nickname`（均 text-input、Hidden、非必填、默认空，max_length 48），已发布新版本（published workflow `42e4e1a4-eb58-49a5-b247-ae230f567c9c`，app `c95c67c2-509a-4ef8-a950-b3fe7d4b2627`）；`memory` 会话变量保留。**prompt 未改动**（当前 prompt 未引用 username/nickname；后续如需称呼可引用 `{{#start.nickname#}}` 或 `{{#sys.user_id#}}`）。
 - **会话 / 历史**：复用 Dify WebApp 自带会话管理（Dify/浏览器侧保存，不跨设备）；照片站不存聊天记录、不做历史页。
 - **配置**：admin 构建期 env（Vite `envDir` = 仓库根 `.env`）：`VITE_DIFY_BASE_URL`（`https://dify.jiangliuer.online`）、`VITE_DIFY_WEBAPP_TOKEN`（`fzjw6WEGnZ4HVFSp`），写入 `.env.example`；改动需重新构建部署。
 - **失败形态**：Dify 不可达（Mac 休眠 / Docker 停 → 502）或脚本加载失败 → 气泡不出现，后台其他功能不受影响（静默失败）；未配置 token/baseUrl 不注入。
-- **安全口径**：WebApp 嵌入下用户名由前端注入、租户可在浏览器控制台篡改；Dify WebApp URL 本身公开（不登录照片站也能直接聊）。`username` **仅作称呼/上下文，不得用于鉴权或返回租户私密数据**；照片站入口只对已登录租户展示。
+- 安全口径：WebApp 嵌入下用户名/昵称由前端注入、租户可在浏览器控制台篡改；Dify WebApp URL 本身公开（不登录照片站也能直接聊）。`username` / `nickname` **仅作称呼/上下文，不得用于鉴权或返回租户私密数据**；照片站入口只对已登录租户展示。
 
 ## 理由
 
@@ -24,7 +25,7 @@
 ## 代价 / 已知风险
 
 - 用户名可被租户篡改；WebApp 公开 URL 可被站外直接访问聊天。若未来 chatflow 需要按租户返回私密数据，必须改为照片站后端代理 `/v1/chat-messages`（应用 API key 服务端保管、从 session 注入 `user`/`inputs`）。
-- chatflow 开始节点需手工加隐藏 `username` 变量并重新发布，否则嵌入传 inputs 不生效。
+- chatflow 开始节点隐藏变量（`username` + `nickname`）已手工添加并重新发布；换 app/重建 chatflow 时需保留，否则嵌入传 inputs 不生效。
 - Dify 挂在 Mac（休眠/Docker 停 → 502）时助手不可用，静默降级。
 - 构建期 env：换 app/token 需重新构建 admin。
 

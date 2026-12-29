@@ -18,6 +18,7 @@ import { FeaturedPage } from "./features/featured/featured-page";
 import { InvitesPage } from "./features/invites/invites-page";
 import { NetdiskPage } from "./features/netdisk/netdisk-page";
 import { PhotosPage } from "./features/photos/photos-page";
+import { ProfilePage } from "./features/profile/profile-page";
 import { SettingsPage } from "./features/settings/settings-page";
 import { UsersPage } from "./features/users/users-page";
 import { AuthProvider, useAuth } from "./lib/auth";
@@ -96,6 +97,12 @@ const changePasswordRoute = createRoute({
   component: ChangePasswordPage,
 });
 
+const profileRoute = createRoute({
+  getParentRoute: () => authedLayout,
+  path: "/profile",
+  component: ProfilePage,
+});
+
 const albumsRoute = createRoute({
   getParentRoute: () => authedLayout,
   path: "/albums",
@@ -165,6 +172,7 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   authedLayout.addChildren([
     changePasswordRoute,
+    profileRoute,
     albumsRoute,
     albumDetailRoute,
     invitesRoute,

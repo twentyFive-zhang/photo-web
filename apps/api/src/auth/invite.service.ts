@@ -28,8 +28,12 @@ const isUniqueViolation = (
   error.code === "P2002";
 
 const inviteInclude = {
-  createdBy: { select: { username: true } },
-  usedBy: { select: { username: true } },
+  createdBy: {
+    select: { username: true, tenant: { select: { nickname: true } } },
+  },
+  usedBy: {
+    select: { username: true, tenant: { select: { nickname: true } } },
+  },
 } satisfies Prisma.InviteCodeInclude;
 
 type InviteWithUsers = Prisma.InviteCodeGetPayload<{
@@ -72,7 +76,9 @@ function toInvite(invite: InviteWithUsers): Invite {
     status: inviteStatusOf(invite),
     createdById: invite.createdById,
     createdByUsername: invite.createdBy.username,
+    createdByNickname: invite.createdBy.tenant.nickname,
     usedByUsername: invite.usedBy?.username ?? null,
+    usedByNickname: invite.usedBy?.tenant.nickname ?? null,
     expiresAt: invite.expiresAt.toISOString(),
     usedAt: invite.usedAt?.toISOString() ?? null,
     revokedAt: invite.revokedAt?.toISOString() ?? null,

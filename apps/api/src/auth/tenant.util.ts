@@ -1,4 +1,4 @@
-import { MAIN_TENANT_NAME } from "@photo/shared";
+import { displayNameOf, MAIN_TENANT_NAME } from "@photo/shared";
 import type { PrismaService } from "../prisma/prisma.service.js";
 
 /** 取主租户（admin）id：存量数据与超管网盘导入照片的归属租户。 */
@@ -15,7 +15,12 @@ export async function getMainTenantId(prisma: PrismaService): Promise<string> {
   return tenant.id;
 }
 
-/** 公开接口作者标识：主租户不显示（保持原站观感），其余租户显示用户名。 */
-export function publicAuthorOf(tenantName: string): string | null {
-  return tenantName === MAIN_TENANT_NAME ? null : tenantName;
+/** 公开接口作者展示名：主租户不显示（保持原站观感）；其余租户昵称优先、空则回落用户名。 */
+export function publicAuthorOf(tenant: {
+  name: string;
+  nickname: string | null;
+}): string | null {
+  return tenant.name === MAIN_TENANT_NAME
+    ? null
+    : displayNameOf(tenant.nickname, tenant.name);
 }

@@ -51,7 +51,7 @@ interface FakeUserRow {
   mustChangePassword: boolean;
   disabled: boolean;
   tenantId: string;
-  tenant: { name: string; deletedAt: Date | null };
+  tenant: { name: string; nickname: string | null; deletedAt: Date | null };
 }
 
 const BASE_USER: FakeUserRow = {
@@ -61,7 +61,7 @@ const BASE_USER: FakeUserRow = {
   mustChangePassword: false,
   disabled: false,
   tenantId: "tenant-1",
-  tenant: { name: "alice", deletedAt: null },
+  tenant: { name: "alice", nickname: "爱丽丝", deletedAt: null },
 };
 
 function makeContext(options: {
@@ -173,7 +173,7 @@ describe("AuthGuard", () => {
       session: { userId: "user-1" },
       user: {
         ...BASE_USER,
-        tenant: { name: "alice", deletedAt: new Date() },
+        tenant: { name: "alice", nickname: null, deletedAt: new Date() },
       },
     });
     const deletedCtx = makeContext({
@@ -233,6 +233,7 @@ describe("AuthGuard", () => {
     expect(allowed.request.authUser).toEqual({
       id: "user-1",
       username: "alice",
+      nickname: "爱丽丝",
       role: "user",
       mustChangePassword: true,
       tenantId: "tenant-1",
@@ -375,6 +376,13 @@ describe("装饰器元数据（ADR 0008 路由白名单与角色约束）", () =
       Reflect.getMetadata(
         ALLOW_PENDING_PASSWORD_CHANGE_KEY,
         AuthController.prototype.login,
+      ),
+    ).toBeUndefined();
+    // 改昵称不属于待改密放行范围：首次改密前不可用
+    expect(
+      Reflect.getMetadata(
+        ALLOW_PENDING_PASSWORD_CHANGE_KEY,
+        AuthController.prototype.updateProfile,
       ),
     ).toBeUndefined();
   });
