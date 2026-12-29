@@ -379,8 +379,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       } else {
         toast(message);
       }
-      // 选中照片批量重算已全部入队（无剩余）时清空选择；有剩余保留便于再点
-      if (input.photoIds !== undefined && result.remaining === 0) {
+      // 选中照片批量重算全部入队成功（无失败无剩余）时清空选择；有失败或剩余保留便于重试/再点
+      if (
+        input.photoIds !== undefined &&
+        result.failed === 0 &&
+        result.remaining === 0
+      ) {
         setSelected(new Set());
       }
       invalidate();
@@ -787,7 +791,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       )}
 
       {photosQuery.isPending && <p className="text-neutral-400">加载中…</p>}
-      {photosQuery.isError && !photosQuery.data && (
+      {photosQuery.isError && photos.length === 0 && (
         <div className="flex flex-wrap items-center gap-3 text-sm text-red-400">
           <span>照片加载失败：{photosQuery.error?.message ?? "未知错误"}</span>
           <Button
