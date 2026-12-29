@@ -553,3 +553,10 @@ describe("createBrowserDifyChatDom", () => {
     expect(env.styles).toEqual([adminStyle]);
   });
 });
+
+describe("admin index.css", () => {
+  test("不包含气泡按钮 id 字面量：避免开发模式 removeInjectedStyles 误删后台样式", async () => {
+    const css = await Bun.file(new URL("../index.css", import.meta.url)).text();
+    expect(css).not.toContain(`#${DIFY_BUBBLE_BUTTON_ID}`);
+  });
+});
