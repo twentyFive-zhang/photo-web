@@ -35,7 +35,7 @@ const isUniqueViolation = (
 
 /** 生效封面回落来源：成员排序第一张（带 THUMB rendition 供列表缩略图）。 */
 const albumInclude = {
-  tenant: { select: { name: true } },
+  tenant: { select: { name: true, nickname: true } },
   coverPhoto: {
     include: { renditions: { where: { variant: "THUMB" as const } } },
   },
@@ -82,6 +82,7 @@ function toAlbum(album: AlbumWithCover): Album {
     photoCount: album._count.members,
     tenantId: album.tenantId,
     ownerUsername: album.tenant.name,
+    ownerNickname: album.tenant.nickname,
     createdAt: album.createdAt.toISOString(),
     updatedAt: album.updatedAt.toISOString(),
   };
@@ -265,7 +266,7 @@ export class AlbumService {
       include: {
         photo: {
           include: {
-            tenant: { select: { name: true } },
+            tenant: { select: { name: true, nickname: true } },
             renditions: true,
             depth: true,
             tags: { include: { tag: true } },
@@ -290,6 +291,7 @@ export class AlbumService {
       sha256: photo.sha256,
       tenantId: photo.tenantId,
       ownerUsername: photo.tenant.name,
+      ownerNickname: photo.tenant.nickname,
       width: photo.width,
       height: photo.height,
       exif: (photo.exif as AlbumPhoto["exif"]) ?? null,
@@ -437,7 +439,7 @@ export class AlbumService {
       where: { visibility: "PUBLIC" },
       orderBy: { publishedAt: "desc" },
       include: {
-        tenant: { select: { name: true } },
+        tenant: { select: { name: true, nickname: true } },
         coverPhoto: {
           include: { renditions: { where: { variant: "THUMB" as const } } },
         },
@@ -466,7 +468,7 @@ export class AlbumService {
         : album.members[0]
           ? this.thumbUrlOf(album.members[0].photo)
           : null,
-      author: publicAuthorOf(album.tenant.name),
+      author: publicAuthorOf(album.tenant),
     }));
   }
 
@@ -496,7 +498,7 @@ export class AlbumService {
 
   private publicMembersInclude() {
     return {
-      tenant: { select: { name: true } },
+      tenant: { select: { name: true, nickname: true } },
       members: {
         orderBy: { sortOrder: "asc" as const },
         include: {
@@ -517,7 +519,7 @@ export class AlbumService {
     title: string;
     description: string | null;
     publishedAt: Date | null;
-    tenant: { name: string };
+    tenant: { name: string; nickname: string | null };
     members: {
       sortOrder: number;
       photo: {
@@ -570,7 +572,7 @@ export class AlbumService {
       title: album.title,
       description: album.description,
       publishedAt: album.publishedAt?.toISOString() ?? null,
-      author: publicAuthorOf(album.tenant.name),
+      author: publicAuthorOf(album.tenant),
       photos,
     };
   }

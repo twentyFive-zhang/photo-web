@@ -1,4 +1,4 @@
-import type { Invite, InviteStatus } from "@photo/shared";
+import { displayNameOf, type Invite, type InviteStatus } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Plus, Ticket, XCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -146,10 +146,18 @@ export function InvitesPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-neutral-400">
-                    {invite.createdByUsername}
+                    {displayNameOf(
+                      invite.createdByNickname,
+                      invite.createdByUsername,
+                    )}
                   </TableCell>
                   <TableCell className="text-neutral-400">
-                    {invite.usedByUsername ?? "—"}
+                    {invite.usedByUsername
+                      ? displayNameOf(
+                          invite.usedByNickname,
+                          invite.usedByUsername,
+                        )
+                      : "—"}
                   </TableCell>
                   <TableCell className="text-neutral-400">
                     {formatTime(invite.expiresAt)}

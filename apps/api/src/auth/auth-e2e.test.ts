@@ -30,6 +30,7 @@ import { UserService } from "./user.service.js";
 interface FakeTenant {
   id: string;
   name: string;
+  nickname: string | null;
   deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -101,11 +102,15 @@ class InMemoryPrisma {
     return `${prefix}_${this.seq}`;
   }
 
-  seedTenant(name: string, opts: { deletedAt?: Date | null } = {}): FakeTenant {
+  seedTenant(
+    name: string,
+    opts: { deletedAt?: Date | null; nickname?: string | null } = {},
+  ): FakeTenant {
     const now = new Date();
     const tenant: FakeTenant = {
       id: this.nextId("tenant"),
       name,
+      nickname: opts.nickname ?? null,
       deletedAt: opts.deletedAt ?? null,
       createdAt: now,
       updatedAt: now,
@@ -153,6 +158,7 @@ class InMemoryPrisma {
       ...user,
       tenant: {
         name: tenant?.name ?? "",
+        nickname: tenant?.nickname ?? null,
         deletedAt: tenant?.deletedAt ?? null,
       },
     };
@@ -163,10 +169,20 @@ class InMemoryPrisma {
     const usedBy = invite.usedById
       ? this.users.find((item) => item.id === invite.usedById)
       : undefined;
+    const nicknameOf = (user: FakeUser | undefined) =>
+      this.tenants.find((item) => item.id === user?.tenantId)?.nickname ?? null;
     return {
       ...invite,
-      createdBy: { username: creator?.username ?? "" },
-      usedBy: usedBy ? { username: usedBy.username } : null,
+      createdBy: {
+        username: creator?.username ?? "",
+        tenant: { nickname: nicknameOf(creator) },
+      },
+      usedBy: usedBy
+        ? {
+            username: usedBy.username,
+            tenant: { nickname: nicknameOf(usedBy) },
+          }
+        : null,
     };
   }
 
@@ -188,11 +204,14 @@ class InMemoryPrisma {
       return tenant ? { ...tenant } : null;
     },
     create: async (args: FindArgs) => {
-      const name = (args.data ?? {}).name as string;
+      const data = args.data ?? {};
+      const name = data.name as string;
       if (this.tenants.some((item) => item.name === name)) {
         p2002();
       }
-      return this.seedTenant(name);
+      return this.seedTenant(name, {
+        nickname: (data.nickname as string | null | undefined) ?? null,
+      });
     },
     update: async (args: FindArgs) => {
       const where = args.where ?? {};
@@ -555,6 +574,7 @@ function authUser(data: unknown) {
   return data as {
     id: string;
     username: string;
+    nickname: string | null;
     role: string;
     mustChangePassword: boolean;
     tenantId: string;
@@ -868,11 +888,13 @@ describe("邀请码生命周期与两步注册", () => {
       code: string;
       status: string;
       createdByUsername: string;
+      createdByNickname: string | null;
       expiresAt: string;
     };
     expect(invite.code).toMatch(/^[A-Z0-9]{8}$/);
     expect(invite.status).toBe("UNUSED");
     expect(invite.createdByUsername).toBe("admin");
+    expect(invite.createdByNickname).toBeNull();
     const ttlMs = new Date(invite.expiresAt).getTime() - Date.now();
     expect(ttlMs).toBeGreaterThan(6.9 * 24 * 3600 * 1000);
     expect(ttlMs).toBeLessThanOrEqual(7 * 24 * 3600 * 1000);
@@ -905,6 +927,7 @@ describe("邀请码生命周期与两步注册", () => {
     expect(registered.status).toBe(201);
     const bob = authUser(registered.data);
     expect(bob.username).toBe("bob_01");
+    expect(bob.nickname).toBeNull();
     expect(bob.role).toBe("user");
     expect(bob.tenantName).toBe("bob_01");
     expect(bob.mustChangePassword).toBe(false);
@@ -912,6 +935,9 @@ describe("邀请码生命周期与两步注册", () => {
     expect(fake.tenants.find((item) => item.id === bob.tenantId)?.name).toBe(
       "bob_01",
     );
+    expect(
+      fake.tenants.find((item) => item.id === bob.tenantId)?.nickname,
+    ).toBeNull();
 
     // 注册后自动登录：cookie 可用
     const bobMe = await call("/admin/auth/me", {
@@ -927,10 +953,12 @@ describe("邀请码生命周期与两步注册", () => {
         code: string;
         status: string;
         usedByUsername: string | null;
+        usedByNickname: string | null;
       }[]
     ).find((item) => item.code === invite.code);
     expect(usedInvite?.status).toBe("USED");
     expect(usedInvite?.usedByUsername).toBe("bob_01");
+    expect(usedInvite?.usedByNickname).toBeNull();
 
     const verifyUsed = await call("/admin/auth/verify-invite", {
       method: "POST",
@@ -1155,12 +1183,356 @@ describe("邀请码生命周期与两步注册", () => {
     });
     expect(badPassword.status).toBe(400);
 
+    // 昵称非法同样 400（保留名 admin / 零宽字符 / 超长），不消费邀请码
+    for (const nickname of ["admin", "ADMIN", "小\u200B明", "😀".repeat(21)]) {
+      const badNickname = await call("/admin/auth/register", {
+        method: "POST",
+        body: {
+          code,
+          username: "newuser",
+          nickname,
+          password: "validpass1",
+        },
+      });
+      expect(badNickname.status).toBe(400);
+    }
+
     // 失败的注册不消费邀请码：仍可用同一邀请码成功注册
     const ok = await call("/admin/auth/register", {
       method: "POST",
       body: { code, username: "newuser", password: "validpass1" },
     });
     expect(ok.status).toBe(201);
+
+    await app.close();
+  });
+});
+
+describe("租户昵称（ADR 0008 修订）", () => {
+  type CallFn = Awaited<ReturnType<typeof createApp>>["call"];
+
+  async function setup() {
+    const fake = new InMemoryPrisma();
+    const tenant = fake.seedTenant("admin");
+    await fake.seedUser({
+      username: "admin",
+      password: "adminpass",
+      role: "super_admin",
+      tenantId: tenant.id,
+    });
+    const env = await createApp(fake);
+    const adminLogin = await env.call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "admin", password: "adminpass" },
+    });
+    return { ...env, adminCookie: adminLogin.cookie };
+  }
+
+  async function newInvite(
+    call: CallFn,
+    adminCookie: string | null,
+  ): Promise<string> {
+    const res = await call("/admin/invites", {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(res.status).toBe(201);
+    return (res.data as { code: string }).code;
+  }
+
+  test("注册可选昵称：中文/去空白/可重复；注册、登录、me、邀请码、用户列表返回昵称；留空为 null", async () => {
+    const { app, call, fake, adminCookie } = await setup();
+    expect(adminCookie).not.toBeNull();
+
+    // 带昵称注册：NFC + trim；用户名/租户名仍为 ASCII 用户名
+    const code1 = await newInvite(call, adminCookie);
+    const reg = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: code1,
+        username: "Bob_01",
+        nickname: "  小明 ",
+        password: "validpass1",
+      },
+    });
+    expect(reg.status).toBe(201);
+    const bob = authUser(reg.data);
+    expect(bob.username).toBe("bob_01");
+    expect(bob.nickname).toBe("小明");
+    expect(bob.tenantName).toBe("bob_01");
+    const bobTenant = fake.tenants.find((item) => item.id === bob.tenantId);
+    expect(bobTenant?.name).toBe("bob_01");
+    expect(bobTenant?.nickname).toBe("小明");
+
+    // me / 登录响应带昵称
+    const me = await call("/admin/auth/me", { cookie: reg.cookie });
+    expect(authUser(me.data).nickname).toBe("小明");
+    const login = await call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "bob_01", password: "validpass1" },
+    });
+    expect(login.status).toBe(200);
+    expect(authUser(login.data).nickname).toBe("小明");
+
+    // 邀请码列表：使用人昵称 + 创建人（admin）昵称为 null
+    const invites = await call("/admin/invites", { cookie: adminCookie });
+    const used = (
+      invites.data as {
+        code: string;
+        createdByUsername: string;
+        createdByNickname: string | null;
+        usedByUsername: string | null;
+        usedByNickname: string | null;
+      }[]
+    ).find((item) => item.code === code1);
+    expect(used?.createdByUsername).toBe("admin");
+    expect(used?.createdByNickname).toBeNull();
+    expect(used?.usedByUsername).toBe("bob_01");
+    expect(used?.usedByNickname).toBe("小明");
+
+    // 超管用户列表带昵称
+    const users = await call("/admin/users", { cookie: adminCookie });
+    const bobRow = (
+      users.data as { username: string; nickname: string | null }[]
+    ).find((item) => item.username === "bob_01");
+    expect(bobRow?.nickname).toBe("小明");
+
+    // 昵称可重复：另一个租户用同一昵称注册成功
+    const code2 = await newInvite(call, adminCookie);
+    const reg2 = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: code2,
+        username: "carol",
+        nickname: "小明",
+        password: "validpass1",
+      },
+    });
+    expect(reg2.status).toBe(201);
+    expect(authUser(reg2.data).nickname).toBe("小明");
+
+    // 不传 / 全空白 = 不设置（null）
+    const code3 = await newInvite(call, adminCookie);
+    const reg3 = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: code3,
+        username: "dave",
+        password: "validpass1",
+      },
+    });
+    expect(reg3.status).toBe(201);
+    expect(authUser(reg3.data).nickname).toBeNull();
+    const code4 = await newInvite(call, adminCookie);
+    const reg4 = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: code4,
+        username: "erin",
+        nickname: "   ",
+        password: "validpass1",
+      },
+    });
+    expect(reg4.status).toBe(201);
+    expect(authUser(reg4.data).nickname).toBeNull();
+
+    await app.close();
+  });
+
+  test("昵称校验：保留名 admin（忽略大小写/全半角）、控制/零宽/双向字符、超长拒绝；20 码点/emoji/NFC 允许", async () => {
+    const { app, call, adminCookie } = await setup();
+    const code = await newInvite(call, adminCookie);
+    for (const nickname of [
+      "admin",
+      "ADMIN",
+      " Admin ",
+      "ａｄｍｉｎ",
+      "小\u200B明",
+      "\u202Eab",
+      "a\u2066b",
+      "a\nb",
+      "a\tb",
+      "\uD800",
+      "\uE000",
+      "😀".repeat(21),
+    ]) {
+      const res = await call("/admin/auth/register", {
+        method: "POST",
+        body: {
+          code,
+          username: "nick_user",
+          nickname,
+          password: "validpass1",
+        },
+      });
+      expect(res.status).toBe(400);
+    }
+
+    // 校验失败不消费邀请码：同一邀请码仍可成功注册
+    const ok = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code,
+        username: "nick_user",
+        nickname: "小明 Two 😀",
+        password: "validpass1",
+      },
+    });
+    expect(ok.status).toBe(201);
+    expect(authUser(ok.data).nickname).toBe("小明 Two 😀");
+
+    // 20 个码点（含 emoji）允许；NFC 归一
+    const twenty = "一二三四五六七八九十一二三四五六七八九十";
+    expect([...twenty].length).toBe(20);
+    const p1 = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: ok.cookie,
+      body: { nickname: twenty },
+    });
+    expect(p1.status).toBe(200);
+    expect(authUser(p1.data).nickname).toBe(twenty);
+
+    const p2 = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: ok.cookie,
+      body: { nickname: "😀".repeat(20) },
+    });
+    expect(p2.status).toBe(200);
+    expect(authUser(p2.data).nickname).toBe("😀".repeat(20));
+
+    const p3 = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: ok.cookie,
+      body: { nickname: "cafe\u0301" },
+    });
+    expect(p3.status).toBe(200);
+    expect(authUser(p3.data).nickname).toBe("café");
+
+    // 21 个码点拒绝
+    const tooLong = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: ok.cookie,
+      body: { nickname: "😀".repeat(21) },
+    });
+    expect(tooLong.status).toBe(400);
+
+    await app.close();
+  });
+
+  test("PATCH /admin/auth/profile：只改本人昵称、空串清除、未登录 401", async () => {
+    const { app, call, fake, adminCookie } = await setup();
+    const code = await newInvite(call, adminCookie);
+    const reg = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code,
+        username: "bob_01",
+        nickname: "小明",
+        password: "validpass1",
+      },
+    });
+    expect(reg.status).toBe(201);
+    const bob = authUser(reg.data);
+
+    // 未登录 401
+    const unauth = await call("/admin/auth/profile", {
+      method: "PATCH",
+      body: { nickname: "匿名" },
+    });
+    expect(unauth.status).toBe(401);
+
+    // 修改昵称：响应 + me + DB 同步；用户名/租户名不变；admin 租户不受影响
+    const updated = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: reg.cookie,
+      body: { nickname: "  小明的相册  " },
+    });
+    expect(updated.status).toBe(200);
+    expect(authUser(updated.data).nickname).toBe("小明的相册");
+    expect(authUser(updated.data).username).toBe("bob_01");
+    expect(authUser(updated.data).tenantName).toBe("bob_01");
+    const me = await call("/admin/auth/me", { cookie: reg.cookie });
+    expect(authUser(me.data).nickname).toBe("小明的相册");
+    expect(
+      fake.tenants.find((item) => item.id === bob.tenantId)?.nickname,
+    ).toBe("小明的相册");
+    const adminTenant = fake.tenants.find((item) => item.name === "admin");
+    expect(adminTenant?.nickname).toBeNull();
+
+    // 缺字段 400
+    const missing = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: reg.cookie,
+      body: {},
+    });
+    expect(missing.status).toBe(400);
+
+    // 空串 / 全空白 = 清除（null），展示回落用户名
+    const cleared = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: reg.cookie,
+      body: { nickname: "   " },
+    });
+    expect(cleared.status).toBe(200);
+    expect(authUser(cleared.data).nickname).toBeNull();
+    expect(
+      fake.tenants.find((item) => item.id === bob.tenantId)?.nickname,
+    ).toBeNull();
+
+    await app.close();
+  });
+
+  test("首次改密前不可改昵称（403）；改密后可改", async () => {
+    const fake = new InMemoryPrisma();
+    const tenant = fake.seedTenant("admin");
+    await fake.seedUser({
+      username: "admin",
+      password: "adminpass",
+      role: "super_admin",
+      tenantId: tenant.id,
+    });
+    const eveTenant = fake.seedTenant("eve");
+    await fake.seedUser({
+      username: "eve",
+      password: "validpass1",
+      role: "user",
+      mustChangePassword: true,
+      tenantId: eveTenant.id,
+    });
+    const { app, call } = await createApp(fake);
+    const login = await call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "eve", password: "validpass1" },
+    });
+    expect(login.status).toBe(200);
+
+    const blocked = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: login.cookie,
+      body: { nickname: "夏娃" },
+    });
+    expect(blocked.status).toBe(403);
+    expect((blocked.data as { message: string }).message).toBe(
+      "请先修改初始密码",
+    );
+
+    const changed = await call("/admin/auth/change-password", {
+      method: "POST",
+      cookie: login.cookie,
+      body: {
+        oldPassword: "validpass1",
+        newPassword: "newpass1",
+      },
+    });
+    expect(changed.status).toBe(200);
+
+    const allowed = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: login.cookie,
+      body: { nickname: "夏娃" },
+    });
+    expect(allowed.status).toBe(200);
+    expect(authUser(allowed.data).nickname).toBe("夏娃");
 
     await app.close();
   });

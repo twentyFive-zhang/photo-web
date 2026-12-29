@@ -245,6 +245,7 @@ function captureWarnings(service: ParallaxService): string[] {
 const SUPER_ADMIN: AuthUser = {
   id: "user-1",
   username: "admin",
+  nickname: null,
   role: "super_admin",
   mustChangePassword: false,
   tenantId: "tenant-main",
@@ -254,6 +255,7 @@ const SUPER_ADMIN: AuthUser = {
 const REGULAR_USER: AuthUser = {
   id: "user-2",
   username: "tenant-user",
+  nickname: null,
   role: "user",
   mustChangePassword: false,
   tenantId: "tenant-a",

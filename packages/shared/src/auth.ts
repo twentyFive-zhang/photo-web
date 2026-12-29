@@ -35,16 +35,77 @@ export const usernameSchema = z
   .toLowerCase()
   .regex(/^[a-z0-9_]{3,20}$/, "用户名需为 3–20 位字母、数字或下划线");
 
+/** 昵称最长长度（按 Unicode 码点计数：1 个中文 / emoji = 1 个字）。 */
+export const NICKNAME_MAX_LENGTH = 20;
+
+/** 昵称黑名单：Unicode 控制/格式/代理/私用/未分配字符 + 双向控制字符（零宽、RLO 等）+ 不可见填充/空白符号（Hangul filler、Braille blank）。 */
+const NICKNAME_FORBIDDEN_PATTERN =
+  /[\p{C}\u061C\u202A-\u202E\u2066-\u2069\u115F\u1160\u2800\u3164\uFFA0]/u;
+
+/** 至少含一个可见基础字符（排除纯组合符号/空白）。 */
+const NICKNAME_VISIBLE_PATTERN = /[^\p{M}\p{Z}\p{C}]/u;
+
+/** 昵称规范化：NFC + 去首尾空白（空串 = 清除昵称）。 */
+export function normalizeNickname(raw: string): string {
+  return raw.normalize("NFC").trim();
+}
+
+/** 校验已规范化昵称：合法（含空串 = 清除）返回 null，否则返回错误文案。 */
+export function validateNickname(normalized: string): string | null {
+  if (normalized.length === 0) {
+    return null;
+  }
+  if (NICKNAME_FORBIDDEN_PATTERN.test(normalized)) {
+    return "昵称不能包含控制字符、零宽字符、双向控制字符或不可见填充字符";
+  }
+  if (!NICKNAME_VISIBLE_PATTERN.test(normalized)) {
+    return "昵称至少需要包含一个可见字符";
+  }
+  if ([...normalized].length > NICKNAME_MAX_LENGTH) {
+    return `昵称最长 ${NICKNAME_MAX_LENGTH} 个字`;
+  }
+  if (normalized.normalize("NFKC").trim().toLowerCase() === MAIN_TENANT_NAME) {
+    return `昵称不能使用保留名 ${MAIN_TENANT_NAME}`;
+  }
+  return null;
+}
+
+/**
+ * 昵称规范（ADR 0008 修订）：NFC + trim；空串合法（= 清除，入库 null）；
+ * 1–20 个 Unicode 码点；禁控制/零宽/双向/不可见填充字符，且至少含一个可见字符；
+ * 禁与保留名 admin 忽略大小写/全半角相同；
+ * 允许中文、英文、数字、空格、标点与单码点 emoji；不要求唯一。
+ */
+export const nicknameSchema = z
+  .string()
+  .transform(normalizeNickname)
+  .superRefine((value, ctx) => {
+    const message = validateNickname(value);
+    if (message) {
+      ctx.addIssue({ code: "custom", message });
+    }
+  });
+
+/** 展示名：昵称优先，空则回落用户名（ADR 0008 修订）。 */
+export function displayNameOf(
+  nickname: string | null | undefined,
+  username: string,
+): string {
+  return nickname && nickname.length > 0 ? nickname : username;
+}
+
 /** 密码规范：≥ 6 位。 */
 export const passwordSchema = z
   .string()
   .min(MIN_PASSWORD_LENGTH, `密码至少 ${MIN_PASSWORD_LENGTH} 位`)
   .max(128, "密码最长 128 位");
 
-/** 登录成功 / auth/me 的当前用户视图。 */
+/** 登录成功 / auth/me 的当前用户视图。nickname 为租户展示昵称，空则展示用户名。 */
 export const authUserSchema = z.object({
   id: z.string(),
   username: z.string(),
+  /** 租户昵称（ADR 0008 修订；可为中文，null 表示未设置）。 */
+  nickname: z.string().nullable(),
   role: userRoleSchema,
   mustChangePassword: z.boolean(),
   tenantId: z.string(),
@@ -72,9 +133,17 @@ export type VerifyInviteResult = z.infer<typeof verifyInviteResultSchema>;
 export const registerInputSchema = z.object({
   code: z.string().trim().min(1, "请输入邀请码"),
   username: usernameSchema,
+  /** 可选展示昵称（允许中文）；留空/全空白 = 不设置，展示回落用户名。 */
+  nickname: nicknameSchema.optional(),
   password: passwordSchema,
 });
 export type RegisterInput = z.infer<typeof registerInputSchema>;
+
+/** 修改本人资料（昵称）：空串 = 清除昵称（回落显示用户名）。 */
+export const updateProfileInputSchema = z.object({
+  nickname: nicknameSchema,
+});
+export type UpdateProfileInput = z.infer<typeof updateProfileInputSchema>;
 
 export const changePasswordInputSchema = z.object({
   oldPassword: z.string().min(1, "请输入当前密码"),
@@ -97,7 +166,11 @@ export const inviteSchema = z.object({
   status: inviteStatusSchema,
   createdById: z.string(),
   createdByUsername: z.string(),
+  /** 创建人昵称（可为 null；展示名 = nickname || username）。 */
+  createdByNickname: z.string().nullable(),
   usedByUsername: z.string().nullable(),
+  /** 使用人昵称（可为 null；未使用时同为 null）。 */
+  usedByNickname: z.string().nullable(),
   expiresAt: z.string(),
   usedAt: z.string().nullable(),
   revokedAt: z.string().nullable(),
@@ -109,6 +182,8 @@ export type Invite = z.infer<typeof inviteSchema>;
 export const userSummarySchema = z.object({
   id: z.string(),
   username: z.string(),
+  /** 租户昵称（ADR 0008 修订；null 表示未设置）。 */
+  nickname: z.string().nullable(),
   role: userRoleSchema,
   disabled: z.boolean(),
   mustChangePassword: z.boolean(),

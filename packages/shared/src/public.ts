@@ -46,7 +46,7 @@ export const publicAlbumSummarySchema = z.object({
   photoCount: z.number().int(),
   publishedAt: z.string().nullable(),
   coverUrl: z.string().nullable(),
-  /** 作者用户名；主租户（admin）不显示作者标识 → null（ADR 0008）。 */
+  /** 作者展示名：租户昵称优先、回落用户名；主租户（admin）不显示作者标识 → null（ADR 0008）。 */
   author: z.string().nullable(),
 });
 export type PublicAlbumSummary = z.infer<typeof publicAlbumSummarySchema>;
@@ -57,7 +57,7 @@ export const publicAlbumSchema = z.object({
   title: z.string(),
   description: z.string().nullable(),
   publishedAt: z.string().nullable(),
-  /** 作者用户名；主租户不显示作者标识 → null（ADR 0008）。 */
+  /** 作者展示名：租户昵称优先、回落用户名；主租户不显示作者标识 → null（ADR 0008）。 */
   author: z.string().nullable(),
   photos: z.array(publicPhotoSchema),
 });

@@ -114,6 +114,11 @@ export function UsersPage() {
                         </span>
                         {isSelf && <Badge variant="outline">我</Badge>}
                       </div>
+                      {item.nickname && (
+                        <p className="mt-0.5 text-xs text-neutral-400">
+                          昵称：{item.nickname}
+                        </p>
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-1.5">

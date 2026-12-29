@@ -68,7 +68,7 @@ export class AuthGuard implements CanActivate {
     const user = await this.prisma.user.findUnique({
       where: { id: session.userId },
       include: {
-        tenant: { select: { name: true, deletedAt: true } },
+        tenant: { select: { name: true, nickname: true, deletedAt: true } },
       },
     });
     if (!user || user.tenant.deletedAt) {
@@ -83,6 +83,7 @@ export class AuthGuard implements CanActivate {
     const authUser: RequestUser = {
       id: user.id,
       username: user.username,
+      nickname: user.tenant.nickname,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
       tenantId: user.tenantId,

@@ -28,6 +28,8 @@ export const albumSchema = z.object({
   tenantId: z.string(),
   /** 归属租户名（= 所有者用户名；超管视图展示所有者标识用）。 */
   ownerUsername: z.string(),
+  /** 归属租户昵称（ADR 0008 修订；null 表示未设置，展示回落用户名）。 */
+  ownerNickname: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

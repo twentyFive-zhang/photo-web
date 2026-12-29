@@ -3,6 +3,7 @@ import {
   type Album,
   type CreateAlbumInput,
   createAlbumInputSchema,
+  displayNameOf,
 } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -153,7 +154,8 @@ export function AlbumsPage() {
               </div>
               <p className="pointer-events-none mt-2 text-sm text-neutral-500">
                 {album.photoCount} 张照片 · {album.publicId}
-                {isSuperAdmin && ` · 所有者 ${album.ownerUsername}`}
+                {isSuperAdmin &&
+                  ` · 所有者 ${displayNameOf(album.ownerNickname, album.ownerUsername)}`}
               </p>
             </li>
           ))}

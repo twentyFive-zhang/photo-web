@@ -1,4 +1,8 @@
-import type { PhotoDepth, PhotoParallax } from "@photo/shared";
+import {
+  displayNameOf,
+  type PhotoDepth,
+  type PhotoParallax,
+} from "@photo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -10,6 +14,7 @@ import {
   Settings,
   Star,
   Ticket,
+  UserRound,
   Users,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -23,7 +28,7 @@ import { useDifyChatWidget } from "./use-dify-chat-widget";
 /**
  * 后台页骨架：顶部导航（按角色显示，ADR 0008）。
  * 超管：专辑 / 照片库 / 精选 / 网盘 / 用户管理 / 站点设置 / 邀请码 / 修改密码；
- * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前用户名 + 退出。
+ * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前显示名（昵称优先，点击进「个人资料」）+ 退出。
  * 已登录态全局挂载 Dify 悬浮聊天助手（ADR 0009）；登出后由登录页清理。
  */
 export function AdminShell({ children }: { children: ReactNode }) {
@@ -116,7 +121,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
           <div className="flex items-center gap-2 text-sm text-neutral-400">
             {user && (
               <>
-                <span className="text-neutral-300">{user.username}</span>
+                <Link
+                  className="flex items-center gap-1.5 text-neutral-300 hover:text-white"
+                  title={`个人资料（账号 ${user.username}）`}
+                  to="/profile"
+                >
+                  <UserRound size={14} />
+                  {displayNameOf(user.nickname, user.username)}
+                </Link>
                 {isSuperAdmin && <Badge variant="secondary">超管</Badge>}
                 <Button
                   onClick={() => void handleLogout()}
@@ -145,6 +157,7 @@ export interface AlbumPhotoRow {
   caption: string | null;
   tenantId: string;
   ownerUsername: string;
+  ownerNickname: string | null;
   width: number;
   height: number;
   exif: Record<string, unknown> | null;

@@ -8,6 +8,7 @@ import type {
 } from "@photo/shared";
 import {
   loginInputSchema,
+  NICKNAME_MAX_LENGTH,
   normalizeInviteCode,
   registerInputSchema,
   verifyInviteInputSchema,
@@ -291,13 +292,17 @@ function AccountStep({
   onRegistered: (user: AuthUser) => void;
 }) {
   const [serverError, setServerError] = useState<string | null>(null);
-  const form = useForm<Pick<RegisterInput, "username" | "password">>({
+  const form = useForm<
+    Pick<RegisterInput, "username" | "nickname" | "password">
+  >({
     resolver: zodResolver(registerInputSchema.omit({ code: true })),
-    defaultValues: { username: "", password: "" },
+    defaultValues: { username: "", nickname: "", password: "" },
   });
 
   const mutation = useMutation({
-    mutationFn: (values: Pick<RegisterInput, "username" | "password">) =>
+    mutationFn: (
+      values: Pick<RegisterInput, "username" | "nickname" | "password">,
+    ) =>
       apiFetch<AuthUser>("/admin/auth/register", {
         method: "POST",
         body: JSON.stringify({ ...values, code }),
@@ -319,7 +324,8 @@ function AccountStep({
       >
         <p className="text-xs text-neutral-500">
           邀请码 {code} 有效至 {new Date(expiresAt).toLocaleString("zh-CN")}。
-          注册后将为你创建独立空间（用户名即空间名，注册后不可改名）。
+          注册后将为你创建独立空间（用户名即登录账号与空间标识，注册后不可改名；
+          昵称之后可在「个人资料」修改）。
         </p>
         <FormField
           control={form.control}
@@ -333,6 +339,26 @@ function AccountStep({
                   maxLength={20}
                   placeholder="3–20 位字母、数字或下划线"
                   {...field}
+                />
+              </FormControl>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name="nickname"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>昵称（可选）</FormLabel>
+              <FormControl>
+                {/* HTML maxLength 按 UTF-16 计数：放宽到 2 倍上限避免截断 emoji，真实 20 码点由 zod 校验 */}
+                <Input
+                  autoComplete="nickname"
+                  maxLength={NICKNAME_MAX_LENGTH * 2}
+                  placeholder="留空则显示用户名"
+                  {...field}
+                  value={field.value ?? ""}
                 />
               </FormControl>
               <FormMessage />

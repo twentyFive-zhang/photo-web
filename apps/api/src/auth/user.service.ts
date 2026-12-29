@@ -35,7 +35,7 @@ export class UserService {
   async list(): Promise<UserSummary[]> {
     const users = await this.prisma.user.findMany({
       orderBy: { createdAt: "asc" },
-      include: { tenant: { select: { name: true } } },
+      include: { tenant: { select: { name: true, nickname: true } } },
     });
     const [photoCounts, albumCounts] = await Promise.all([
       this.prisma.photo.groupBy({
@@ -56,6 +56,7 @@ export class UserService {
     return users.map((user) => ({
       id: user.id,
       username: user.username,
+      nickname: user.tenant.nickname,
       role: user.role,
       disabled: user.disabled,
       mustChangePassword: user.mustChangePassword,
@@ -94,6 +95,7 @@ export class UserService {
     return {
       id: user.id,
       username: user.username,
+      nickname: user.tenant.nickname,
       role: user.role,
       disabled: input.disabled,
       mustChangePassword: user.mustChangePassword,
@@ -127,6 +129,7 @@ export class UserService {
     return {
       id: user.id,
       username: user.username,
+      nickname: user.tenant.nickname,
       role: user.role,
       disabled: user.disabled,
       mustChangePassword: true,
@@ -196,7 +199,9 @@ export class UserService {
   private async requireUser(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      include: { tenant: { select: { name: true, deletedAt: true } } },
+      include: {
+        tenant: { select: { name: true, nickname: true, deletedAt: true } },
+      },
     });
     if (!user) {
       throw new NotFoundException("用户不存在");
