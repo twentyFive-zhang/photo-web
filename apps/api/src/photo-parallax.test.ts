@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { AuthUser } from "@photo/shared";
 import {
+  batchRebuildDepthInputSchema,
+  batchRebuildDepthResultSchema,
   DEFAULT_PARALLAX_PARAMS,
   mergeStoredParallax,
   type PhotoParallax,
@@ -822,5 +824,113 @@ describe("AlbumService / FeaturedService 输出 parallax", () => {
     expect(photos[0].parallax).toEqual(
       fullParallax({ strength: 0.22, focusDepth: 0.33 }),
     );
+  });
+});
+
+describe("batchRebuildDepthInputSchema / batchRebuildDepthResultSchema 校验（M4）", () => {
+  test("空对象合法（全库 scope），mode 默认 pending", () => {
+    const parsed = batchRebuildDepthInputSchema.parse({});
+    expect(parsed).toEqual({ mode: "pending" });
+    expect(parsed.mode).toBe("pending");
+  });
+
+  test("albumId 或 photoIds 单独提供合法，mode 三值均可", () => {
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ albumId: "album-1" }).success,
+    ).toBe(true);
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ photoIds: ["p1"] }).success,
+    ).toBe(true);
+    for (const mode of ["pending", "failed", "all"]) {
+      expect(
+        batchRebuildDepthInputSchema.safeParse({ albumId: "album-1", mode })
+          .success,
+      ).toBe(true);
+    }
+  });
+
+  test("albumId 与 photoIds 同时提供 → 拒绝（互斥）", () => {
+    const result = batchRebuildDepthInputSchema.safeParse({
+      albumId: "album-1",
+      photoIds: ["p1"],
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        "albumId 与 photoIds 不能同时提供",
+      );
+    }
+  });
+
+  test("albumId 空串、photoIds 空数组或含空串 → 拒绝", () => {
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ albumId: "" }).success,
+    ).toBe(false);
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ photoIds: [] }).success,
+    ).toBe(false);
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ photoIds: ["p1", ""] }).success,
+    ).toBe(false);
+  });
+
+  test("photoIds 上限 500：500 接受，501 拒绝", () => {
+    const atLimit = Array.from({ length: 500 }, (_, index) => `p-${index}`);
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ photoIds: atLimit }).success,
+    ).toBe(true);
+    expect(
+      batchRebuildDepthInputSchema.safeParse({
+        photoIds: [...atLimit, "p-extra"],
+      }).success,
+    ).toBe(false);
+  });
+
+  test("未知 mode → 拒绝", () => {
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ albumId: "album-1", mode: "x" })
+        .success,
+    ).toBe(false);
+    expect(
+      batchRebuildDepthInputSchema.safeParse({ mode: "ready" }).success,
+    ).toBe(false);
+  });
+
+  test("result schema：非负整数计数合法，负数/小数/缺字段拒绝", () => {
+    expect(
+      batchRebuildDepthResultSchema.safeParse({
+        queued: 0,
+        failed: 0,
+        skipped: 0,
+        remaining: 0,
+      }).success,
+    ).toBe(true);
+    expect(
+      batchRebuildDepthResultSchema.safeParse({
+        queued: 500,
+        failed: 2,
+        skipped: 10,
+        remaining: 3,
+      }).success,
+    ).toBe(true);
+    expect(
+      batchRebuildDepthResultSchema.safeParse({
+        queued: -1,
+        failed: 0,
+        skipped: 0,
+        remaining: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      batchRebuildDepthResultSchema.safeParse({
+        queued: 1.5,
+        failed: 0,
+        skipped: 0,
+        remaining: 0,
+      }).success,
+    ).toBe(false);
+    expect(
+      batchRebuildDepthResultSchema.safeParse({ queued: 1, failed: 0 }).success,
+    ).toBe(false);
   });
 });

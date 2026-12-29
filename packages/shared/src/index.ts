@@ -137,6 +137,9 @@ export {
 } from "./netdisk.js";
 export type {
   BatchDeletePhotosInput,
+  BatchRebuildDepthInput,
+  BatchRebuildDepthMode,
+  BatchRebuildDepthResult,
   DepthStatus,
   ImageFormat,
   Photo,
@@ -151,6 +154,9 @@ export type {
 } from "./photo.js";
 export {
   batchDeletePhotosInputSchema,
+  batchRebuildDepthInputSchema,
+  batchRebuildDepthModeSchema,
+  batchRebuildDepthResultSchema,
   DEFAULT_PARALLAX_PARAMS,
   depthStatusSchema,
   imageFormatSchema,

@@ -4,9 +4,16 @@ import {
   Logger,
   NotFoundException,
   type OnApplicationBootstrap,
+  type OnModuleDestroy,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import type { AuthUser, PhotoDepth } from "@photo/shared";
+import type {
+  AuthUser,
+  BatchRebuildDepthInput,
+  BatchRebuildDepthMode,
+  BatchRebuildDepthResult,
+  PhotoDepth,
+} from "@photo/shared";
 import type { DepthStatus } from "@prisma/client";
 import type { Queue } from "bullmq";
 import { isMissingRecordError } from "../common/prisma-errors.js";
@@ -19,6 +26,8 @@ import {
   DEPTH_LEVELS,
   DEPTH_RESOLUTION,
   depthJobId,
+  MAX_DEPTH_BATCH,
+  ORPHAN_SWEEP_INTERVAL_MS,
   PARALLAX_QUEUE,
   QUEUE_OP_TIMEOUT_MS,
 } from "./parallax.constants.js";
@@ -64,9 +73,27 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 批量 mode 过滤（在途 QUEUED/PROCESSING 预先排除，不计入 mode 判定）。 */
+function matchesDepthBatchMode(
+  mode: BatchRebuildDepthMode,
+  status: DepthStatus | null,
+): boolean {
+  switch (mode) {
+    case "all":
+      return true;
+    case "failed":
+      return status === "FAILED";
+    case "pending":
+      return status === null || status === "FAILED";
+  }
+}
+
 @Injectable()
-export class ParallaxService implements OnApplicationBootstrap {
+export class ParallaxService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
   private readonly logger = new Logger(ParallaxService.name);
+  private orphanSweepTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -81,6 +108,34 @@ export class ParallaxService implements OnApplicationBootstrap {
     if (recovered > 0) {
       this.logger.log(`深度预计算任务恢复：${recovered} 张重新入队`);
     }
+    this.startOrphanSweep();
+  }
+
+  onModuleDestroy(): void {
+    if (this.orphanSweepTimer !== undefined) {
+      clearInterval(this.orphanSweepTimer);
+      this.orphanSweepTimer = undefined;
+    }
+  }
+
+  /** 周期扫描队列孤儿（DB QUEUED/PROCESSING 但队列无 job），失败只 warn 不阻塞。 */
+  private startOrphanSweep(): void {
+    if (this.orphanSweepTimer !== undefined) {
+      return;
+    }
+    const timer = setInterval(() => {
+      this.recoverOrphans()
+        .then((recovered) => {
+          if (recovered > 0) {
+            this.logger.log(`深度任务孤儿自愈：${recovered} 张重新入队`);
+          }
+        })
+        .catch((error: unknown) => {
+          this.logger.warn(`深度任务孤儿扫描失败：${errorMessage(error)}`);
+        });
+    }, ORPHAN_SWEEP_INTERVAL_MS);
+    timer.unref?.();
+    this.orphanSweepTimer = timer;
   }
 
   /**
@@ -126,6 +181,76 @@ export class ParallaxService implements OnApplicationBootstrap {
         this.logger.warn(
           `深度任务恢复入队失败（${photoId} r${revision}）：${errorMessage(error)}`,
         );
+      }
+    }
+    return recovered;
+  }
+
+  /**
+   * 队列孤儿自愈：扫描 QUEUED/PROCESSING 的 PhotoDepth，若队列中已无对应
+   * 同代 job（如 Redis 离线时 enqueue 的 best-effort 失败留下「DB QUEUED 但无 job」），
+   * 条件抢占重置 QUEUED/error=null 后清残留并 add 同代 jobId（同 revision，不 bump）。
+   * - job 已存在（含 failed/completed 瞬态）→ 不动，交给 BullMQ；
+   * - getJob 失败（队列级错误，多半影响所有行）→ 只 warn 一次并中止本轮；
+   * - 单条 add 失败 → warn 后继续（DB 已重置 QUEUED，留待下轮扫描重试）。
+   */
+  async recoverOrphans(): Promise<number> {
+    const pending = await this.prisma.photoDepth.findMany({
+      where: { status: { in: STALE_STATUSES } },
+      select: { photoId: true, revision: true },
+    });
+    let recovered = 0;
+    for (const { photoId, revision } of pending) {
+      const jobId = depthJobId(photoId, revision);
+      try {
+        const job = await this.withQueueTimeout(
+          `检查深度任务 ${jobId}`,
+          this.queue.getJob(jobId),
+        );
+        if (job) {
+          continue;
+        }
+      } catch (error) {
+        this.logger.warn(
+          `深度任务孤儿扫描中止（队列不可用）：${errorMessage(error)}`,
+        );
+        return recovered;
+      }
+      const claimed = await this.prisma.photoDepth.updateMany({
+        where: { photoId, revision, status: { in: STALE_STATUSES } },
+        data: { status: "QUEUED", error: null },
+      });
+      if (claimed.count !== 1) {
+        continue;
+      }
+      try {
+        await this.withQueueTimeout(
+          `清除残留深度任务 ${jobId}`,
+          this.clearFinishedJob(jobId),
+        );
+      } catch (error) {
+        this.logger.warn(
+          `深度任务孤儿扫描中止（队列不可用）：${errorMessage(error)}`,
+        );
+        return recovered;
+      }
+      try {
+        await this.withQueueTimeout(
+          `孤儿深度任务重新入队 ${jobId}`,
+          this.queue.add(
+            DEPTH_JOB_NAME,
+            { photoId, revision },
+            { ...DEPTH_JOB_OPTIONS, jobId },
+          ),
+        );
+        recovered += 1;
+      } catch (error) {
+        this.logger.warn(
+          `深度任务孤儿重新入队失败（${photoId} r${revision}）：${errorMessage(error)}`,
+        );
+        if (error instanceof ServiceUnavailableException) {
+          return recovered;
+        }
       }
     }
     return recovered;
@@ -188,6 +313,117 @@ export class ParallaxService implements OnApplicationBootstrap {
       throw new NotFoundException("照片不存在");
     }
     return this.enqueue(photoId, { force: true });
+  }
+
+  /**
+   * 批量回填/重试/重算深度图（管理端 rebuild-depth/batch，仅超管；服务层仍做租户防御）。
+   * 目标集：albumId（专辑成员，按 sortOrder/createdAt）> photoIds（去重保序）> 全库（createdAt asc）。
+   * 过滤：任何模式下 QUEUED/PROCESSING 一律跳过（skipped）；mode 再筛（pending=缺失或 FAILED，
+   * failed=仅 FAILED，all=全部）；不存在/不可见 id 计入 skipped；单次最多入队 MAX_DEPTH_BATCH，
+   * 超出计入 remaining。逐张顺序 enqueue：单张失败 failed++ 继续；遇到队列级不可用
+   * （ServiceUnavailableException）立即中止，未尝试候选全部计入 remaining。
+   */
+  async rebuildDepthBatch(
+    user: AuthUser,
+    input: BatchRebuildDepthInput,
+  ): Promise<BatchRebuildDepthResult> {
+    let skipped = 0;
+    let targets: Array<{ photoId: string; status: DepthStatus | null }>;
+    if (input.albumId !== undefined) {
+      const album = await this.prisma.album.findFirst({
+        where: {
+          id: input.albumId,
+          ...(user.role === "super_admin" ? {} : { tenantId: user.tenantId }),
+        },
+        select: { id: true },
+      });
+      if (!album) {
+        throw new NotFoundException("专辑不存在");
+      }
+      const members = await this.prisma.albumPhoto.findMany({
+        where: {
+          albumId: input.albumId,
+          ...(user.role === "super_admin"
+            ? {}
+            : { photo: { tenantId: user.tenantId } }),
+        },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        select: {
+          photoId: true,
+          photo: { select: { depth: { select: { status: true } } } },
+        },
+      });
+      targets = members.map((member) => ({
+        photoId: member.photoId,
+        status: member.photo.depth?.status ?? null,
+      }));
+    } else if (input.photoIds !== undefined) {
+      const ids = [...new Set(input.photoIds)];
+      const rows = await this.prisma.photo.findMany({
+        where: {
+          id: { in: ids },
+          ...(user.role === "super_admin" ? {} : { tenantId: user.tenantId }),
+        },
+        select: { id: true, depth: { select: { status: true } } },
+      });
+      const statusById = new Map(
+        rows.map((row) => [row.id, row.depth?.status ?? null]),
+      );
+      targets = [];
+      for (const id of ids) {
+        if (!statusById.has(id)) {
+          skipped += 1;
+          continue;
+        }
+        targets.push({ photoId: id, status: statusById.get(id) ?? null });
+      }
+    } else {
+      const rows = await this.prisma.photo.findMany({
+        where: user.role === "super_admin" ? {} : { tenantId: user.tenantId },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, depth: { select: { status: true } } },
+      });
+      targets = rows.map((row) => ({
+        photoId: row.id,
+        status: row.depth?.status ?? null,
+      }));
+    }
+
+    const eligible: string[] = [];
+    for (const { photoId, status } of targets) {
+      if (
+        status === "QUEUED" ||
+        status === "PROCESSING" ||
+        !matchesDepthBatchMode(input.mode, status)
+      ) {
+        skipped += 1;
+        continue;
+      }
+      eligible.push(photoId);
+    }
+
+    const batch = eligible.slice(0, MAX_DEPTH_BATCH);
+    let remaining = eligible.length - batch.length;
+    let queued = 0;
+    let failed = 0;
+    for (let index = 0; index < batch.length; index += 1) {
+      const photoId = batch[index];
+      try {
+        await this.enqueue(photoId, { force: true });
+        queued += 1;
+      } catch (error) {
+        failed += 1;
+        this.logger.warn(
+          `批量重算深度图入队失败（${photoId}）：${errorMessage(error)}`,
+        );
+        if (error instanceof ServiceUnavailableException) {
+          // 队列级不可用（Redis 离线/超时）：中止本轮，未尝试候选留待再次点击
+          remaining += batch.length - index - 1;
+          break;
+        }
+      }
+    }
+    return { queued, failed, skipped, remaining };
   }
 
   /** 删除照片时移除当前代 waiting/delayed 深度任务（活跃任务由 processor 缺行检查兜底）。 */

@@ -1,5 +1,11 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { Album, ResolvedPhotoParallax } from "@photo/shared";
+import type {
+  Album,
+  BatchRebuildDepthInput,
+  BatchRebuildDepthResult,
+  PhotoDepth,
+  ResolvedPhotoParallax,
+} from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
@@ -14,6 +20,7 @@ import {
   Pencil,
   QrCode,
   RefreshCcw,
+  RotateCcw,
   Sparkles,
   Star,
   Trash2,
@@ -47,6 +54,7 @@ import {
   useInvalidateAlbum,
 } from "@/lib/shell";
 import { AlbumAddPhotosDialog } from "./album-add-photos-dialog";
+import { createDepthPollTimer, summarizeDepths } from "./depth-poll";
 import { ImportJobBanner } from "./import-job-banner";
 import { QrDialog } from "./qr-dialog";
 
@@ -95,6 +103,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const [deleteAlbumOpen, setDeleteAlbumOpen] = useState(false);
 
   const invalidate = useInvalidateAlbum(albumId);
+  const depthPollTimer = useMemo(() => createDepthPollTimer(), []);
 
   const albumQuery = useQuery({
     queryKey: ["album", albumId],
@@ -104,6 +113,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const photosQuery = useQuery({
     queryKey: ["album-photos", albumId],
     queryFn: () => apiFetch<AlbumPhotoRow[]>(`/admin/albums/${albumId}/photos`),
+    // 深度图在途时 2s 轮询本身就是重试：关掉 react-query 内部重试避免请求放大，
+    // 连续失败 3 次退避 60s 探测，全部终态自动停止（见 depth-poll.ts）。
+    retry: false,
+    refetchInterval: (query) => depthPollTimer(query.state),
   });
 
   const featuredIds = useFeaturedIds();
@@ -254,6 +267,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   });
 
   const photos = photosQuery.data ?? [];
+  const depthSummary = summarizeDepths(photos);
+  const depthPendingCount = depthSummary.missing + depthSummary.failed;
+  const depthPercent =
+    depthSummary.total > 0
+      ? Math.round((depthSummary.ready / depthSummary.total) * 100)
+      : 0;
   const parallaxPhoto = parallax
     ? (photos.find((photo) => photo.id === parallax.photoId) ?? null)
     : null;
@@ -309,6 +328,30 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       }),
     onSuccess: () => {
       toast.success("已入队重算深度图");
+      invalidate();
+    },
+    onError: fail,
+  });
+
+  /** 批量回填/重试/重算深度图（M4）：返回计数允许部分成功，成功后轮询自动接管。 */
+  const batchDepthMutation = useMutation({
+    mutationFn: (input: BatchRebuildDepthInput) =>
+      apiFetch<BatchRebuildDepthResult>("/admin/photos/rebuild-depth/batch", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    onSuccess: ({ queued, failed, remaining }) => {
+      if (queued > 0) {
+        toast.success(
+          `已入队 ${queued} 张深度图${
+            failed > 0 ? `，${failed} 张入队失败` : ""
+          }${remaining > 0 ? `，还有 ${remaining} 张未入队，可再次点击` : ""}`,
+        );
+      } else if (failed > 0) {
+        toast.error(`${failed} 张入队失败`);
+      } else {
+        toast("没有需要处理的照片");
+      }
       invalidate();
     },
     onError: fail,
@@ -482,6 +525,22 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               <ImageMinus size={15} />
               移出专辑
             </Button>
+            {isSuperAdmin && (
+              <Button
+                disabled={batchDepthMutation.isPending}
+                onClick={() =>
+                  batchDepthMutation.mutate({
+                    photoIds: [...selected],
+                    mode: "all",
+                  })
+                }
+                type="button"
+                variant="outline"
+              >
+                <RotateCcw size={15} />
+                重算深度
+              </Button>
+            )}
             <Button
               disabled={batchDeleteMutation.isPending}
               onClick={() => setBatchDeleteOpen(true)}
@@ -503,6 +562,74 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         )}
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
+
+      {/* 深度图整体进度面板（M4）：只读进度对登录用户可见，批量操作仅超管 */}
+      {photos.length > 0 && (
+        <div className="space-y-2 rounded-2xl border border-neutral-800 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-300">
+              <span>深度图进度</span>
+              <span className="text-neutral-500">
+                {depthSummary.ready}/{depthSummary.total} 就绪
+              </span>
+              {depthSummary.ready === depthSummary.total && (
+                <span className="text-xs text-neutral-500">全部就绪</span>
+              )}
+            </div>
+            {isSuperAdmin && depthPendingCount > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  disabled={batchDepthMutation.isPending}
+                  onClick={() =>
+                    batchDepthMutation.mutate({ albumId, mode: "pending" })
+                  }
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <RefreshCcw size={12} />
+                  {depthPendingCount === depthSummary.failed &&
+                  depthSummary.missing === 0
+                    ? `重试失败（${depthPendingCount}）`
+                    : `回填深度（${depthPendingCount}）`}
+                </Button>
+                {depthSummary.failed > 0 && depthSummary.missing > 0 && (
+                  <Button
+                    disabled={batchDepthMutation.isPending}
+                    onClick={() =>
+                      batchDepthMutation.mutate({ albumId, mode: "failed" })
+                    }
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <RotateCcw size={12} />
+                    重试失败（{depthSummary.failed}）
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-neutral-800">
+            <div
+              className="h-full rounded-full bg-neutral-300 transition-all"
+              style={{ width: `${depthPercent}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500">
+            {depthSummary.queued > 0 && <span>排队 {depthSummary.queued}</span>}
+            {depthSummary.processing > 0 && (
+              <span>计算中 {depthSummary.processing}</span>
+            )}
+            {depthSummary.failed > 0 && (
+              <span className="text-red-300">失败 {depthSummary.failed}</span>
+            )}
+            {depthSummary.missing > 0 && (
+              <span>未生成 {depthSummary.missing}</span>
+            )}
+          </div>
+        </div>
+      )}
 
       {album && (
         <QrDialog
@@ -673,17 +800,14 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 />
               </label>
 
-              {isCover && (
-                <Badge className="absolute top-2 right-2" variant="secondary">
-                  封面
-                </Badge>
-              )}
-
-              {isSuperAdmin && !isCover && (
-                <Badge className="absolute top-2 right-2" variant="secondary">
-                  {photo.ownerUsername}
-                </Badge>
-              )}
+              {/* 右上角徽标堆叠：封面/所有者 + 深度图状态 */}
+              <div className="absolute top-2 right-2 flex flex-col items-end gap-1">
+                {isCover && <Badge variant="secondary">封面</Badge>}
+                {isSuperAdmin && !isCover && (
+                  <Badge variant="secondary">{photo.ownerUsername}</Badge>
+                )}
+                <DepthBadge depth={photo.depth} />
+              </div>
 
               {/* 操作按钮：手机无常显 hover，小屏直接展示 */}
               <div className="absolute inset-x-0 bottom-0 flex flex-wrap gap-1 bg-black/70 p-2 sm:hidden sm:group-hover:flex">
@@ -797,6 +921,44 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       </ul>
     </main>
   );
+}
+
+function DepthBadge({ depth }: { depth: PhotoDepth | null }) {
+  if (depth === null) {
+    return (
+      <Badge title="深度图未生成" variant="outline">
+        未生成
+      </Badge>
+    );
+  }
+  switch (depth.status) {
+    case "READY":
+      return (
+        <Badge title="深度图已就绪" variant="success">
+          就绪
+        </Badge>
+      );
+    case "QUEUED":
+      return <Badge title="深度图排队中">排队中</Badge>;
+    case "PROCESSING":
+      return (
+        <Badge
+          className="bg-blue-900/60 text-blue-300"
+          title={depth.error ?? "深度图计算中"}
+        >
+          计算中
+        </Badge>
+      );
+    case "FAILED":
+      return (
+        <Badge
+          className="bg-red-900/60 text-red-300"
+          title={depth.error ?? "深度图生成失败"}
+        >
+          失败
+        </Badge>
+      );
+  }
 }
 
 function PhotoEditPanel({
