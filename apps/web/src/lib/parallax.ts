@@ -47,5 +47,7 @@ export function parallaxAttrs(
     zoom: resolved.zoom,
     "focus-blur": resolved.focusBlur,
     "focus-blur-on": resolved.focusBlurOn,
+    cutoff: resolved.cutoff,
+    layer: resolved.layer,
   };
 }

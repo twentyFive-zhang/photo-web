@@ -2,7 +2,14 @@
 
 import type { PhotoParallax } from "@photo/shared";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import {
   Carousel,
@@ -22,6 +29,7 @@ import {
   ensureParallaxDefined,
   parallaxAttrs,
 } from "@/lib/parallax";
+import { type Point, shouldCloseOnBlankClick } from "@/lib/viewer-geometry";
 
 export interface ZoomPhoto {
   publicId: string;
@@ -32,6 +40,9 @@ export interface ZoomPhoto {
   title?: string | null;
   exif?: string | null;
   caption?: string | null;
+  /** 展示图原始宽高（用于点击空白关闭时计算 object-contain 渲染矩形）。 */
+  width?: number;
+  height?: number;
 }
 
 export interface PhotoZoomViewerProps {
@@ -51,12 +62,37 @@ function clampIndex(index: number, length: number): number {
   return Math.min(Math.max(index, 0), length - 1);
 }
 
+/** 当前照片渲染尺寸：优先 rendition 宽高，缺省取内层 img 的 naturalWidth/Height。 */
+function resolveImageDimensions(
+  container: HTMLDivElement | null,
+  photo: ZoomPhoto,
+): { width: number | null; height: number | null } {
+  if (photo.width && photo.height) {
+    return { width: photo.width, height: photo.height };
+  }
+  const custom = container?.querySelector("img-auto-parallax");
+  const shadowImg = custom?.shadowRoot?.querySelector("img");
+  const image =
+    shadowImg instanceof HTMLImageElement
+      ? shadowImg
+      : container?.querySelector("img");
+  if (
+    image instanceof HTMLImageElement &&
+    image.naturalWidth > 0 &&
+    image.naturalHeight > 0
+  ) {
+    return { width: image.naturalWidth, height: image.naturalHeight };
+  }
+  return { width: null, height: null };
+}
+
 function StaticPhoto({ photo }: { photo: ZoomPhoto }) {
   return (
     // biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化
     <img
       alt={photo.alt}
       className="block h-full w-full rounded-[8px] object-contain"
+      decoding="async"
       loading="lazy"
       src={photo.src}
     />
@@ -72,6 +108,7 @@ function ActivePhoto({ photo }: { photo: ZoomPhoto }) {
       {...parallaxAttrs(photo.parallax, { viewer: true })}
       alt={photo.alt}
       className="block h-full w-full rounded-[8px] object-contain"
+      decoding="async"
       src={photo.src}
       src-depth={photo.depthSrc}
     >
@@ -80,6 +117,7 @@ function ActivePhoto({ photo }: { photo: ZoomPhoto }) {
       <img
         alt={photo.alt}
         className="block h-full w-full rounded-[8px] object-contain"
+        decoding="async"
         loading="lazy"
         src={photo.src}
       />
@@ -108,6 +146,8 @@ export function PhotoZoomViewer({
   if (returnFocusRef.current === null && typeof document !== "undefined") {
     returnFocusRef.current = document.activeElement;
   }
+  const activeSlideRef = useRef<HTMLDivElement | null>(null);
+  const pointerStartRef = useRef<Point | null>(null);
 
   const hasCapable = photos.some((photo) =>
     canParallax(photo.depthSrc, photo.parallax),
@@ -167,6 +207,43 @@ export function PhotoZoomViewer({
     return null;
   }
 
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    pointerStartRef.current =
+      event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+  }
+
+  function handlePointerCancel() {
+    pointerStartRef.current = null;
+  }
+
+  function handleClick(event: ReactMouseEvent<HTMLDivElement>) {
+    const pointerStart = pointerStartRef.current;
+    pointerStartRef.current = null;
+    const container = activeSlideRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const dimensions = resolveImageDimensions(container, current);
+    if (
+      shouldCloseOnBlankClick({
+        target: event.target,
+        pointerStart,
+        point: { x: event.clientX, y: event.clientY },
+        containerRect: {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        },
+        imageWidth: dimensions.width,
+        imageHeight: dimensions.height,
+        button: event.button,
+        defaultPrevented: event.defaultPrevented,
+      })
+    ) {
+      onClose();
+    }
+  }
+
   return (
     <Dialog
       open
@@ -176,6 +253,7 @@ export function PhotoZoomViewer({
     >
       <DialogContent
         className="fixed inset-0 top-0 left-0 z-[61] block h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 bg-transparent p-0 shadow-none outline-none sm:max-w-none"
+        onClick={handleClick}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           const target = returnFocusRef.current;
@@ -183,6 +261,8 @@ export function PhotoZoomViewer({
             target.focus();
           }
         }}
+        onPointerCancel={handlePointerCancel}
+        onPointerDown={handlePointerDown}
         overlayClassName="z-[60] bg-black/[0.86] backdrop-blur-[8px]"
         showCloseButton={false}
       >
@@ -204,17 +284,25 @@ export function PhotoZoomViewer({
                   className="h-full p-[clamp(16px,5vmin,56px)]"
                   key={photo.publicId}
                 >
-                  {index === activeIndex && ready && effectEnabled ? (
-                    <ActivePhoto photo={photo} />
-                  ) : (
-                    <StaticPhoto photo={photo} />
-                  )}
+                  <div
+                    className="h-full w-full"
+                    ref={index === activeIndex ? activeSlideRef : undefined}
+                  >
+                    {index === activeIndex && ready && effectEnabled ? (
+                      <ActivePhoto photo={photo} />
+                    ) : (
+                      <StaticPhoto photo={photo} />
+                    )}
+                  </div>
                 </CarouselItem>
               ))}
             </CarouselContent>
           </Carousel>
         ) : (
-          <div className="absolute inset-[clamp(16px,5vmin,56px)]">
+          <div
+            className="absolute inset-[clamp(16px,5vmin,56px)]"
+            ref={activeSlideRef}
+          >
             {ready && effectEnabled ? (
               <ActivePhoto photo={current} />
             ) : (

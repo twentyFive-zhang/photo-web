@@ -13,6 +13,9 @@ declare module "react" {
         width?: number | string;
         height?: number | string;
         loading?: "eager" | "lazy";
+        decoding?: "async" | "sync" | "auto";
+        srcset?: string;
+        sizes?: string;
         strength?: number | string;
         "focus-depth"?: number | string;
         smoothing?: number | string;
@@ -27,6 +30,7 @@ declare module "react" {
         "focus-blur-on"?: string;
         disabled?: boolean | string;
         cutoff?: number | string;
+        layer?: "image" | "foreground" | "flat" | "background" | string;
       };
     }
   }

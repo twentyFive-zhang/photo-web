@@ -6,7 +6,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { ParallaxPhotoButton } from "@/components/parallax-photo-button";
 import { fetchApi } from "@/lib/fetch-api";
-import { exifLine, renditionUrl } from "@/lib/photo";
+import { buildSrcSet, exifLine, renditionUrl } from "@/lib/photo";
 
 type PageProps = {
   params: Promise<{ publicId: string; photoPublicId: string }>;
@@ -71,7 +71,10 @@ async function PhotoContent({ params }: PageProps) {
   const prevPhoto =
     album.photos[(index - 1 + album.photos.length) % album.photos.length];
   const nextPhoto = album.photos[(index + 1) % album.photos.length];
-  const display = renditionUrl(photo, "DISPLAY");
+  const displayRendition = photo.renditions.find(
+    (r) => r.variant === "DISPLAY",
+  );
+  const display = displayRendition?.url ?? renditionUrl(photo, "DISPLAY");
   const counter = `${index + 1} / ${album.photos.length}`;
 
   return (
@@ -90,9 +93,11 @@ async function PhotoContent({ params }: PageProps) {
               caption={photo.caption}
               depthSrc={photo.depthUrl}
               exif={exifLine(photo)}
+              height={displayRendition?.height}
               params={photo.parallax}
               src={display}
               title={photo.title}
+              width={displayRendition?.width}
             />
           )}
           <span className="text-sm text-neutral-500">{counter}</span>
@@ -105,7 +110,10 @@ async function PhotoContent({ params }: PageProps) {
           <img
             alt={photo.title ?? "照片"}
             className="max-h-[75vh] w-auto max-w-full rounded-lg object-contain"
+            decoding="async"
+            sizes="(min-width: 1024px) 976px, (min-width: 640px) calc(100vw - 48px), calc(100vw - 32px)"
             src={display}
+            srcSet={buildSrcSet(photo.renditions)}
           />
         </figure>
       )}

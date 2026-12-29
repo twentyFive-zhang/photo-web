@@ -133,6 +133,12 @@ const parallaxTriggerTargetSchema = z.enum(["self", "document"]);
 const parallaxIdleSchema = z.enum(["none", "sway"]);
 const parallaxZoomSchema = z.enum(["auto", "fixed", "none"]);
 const parallaxFocusBlurOnSchema = z.enum(["always", "hover"]);
+const parallaxLayerSchema = z.enum([
+  "image",
+  "foreground",
+  "flat",
+  "background",
+]);
 
 /** 照片视差可调参数（null = 取应用默认 DEFAULT_PARALLAX_PARAMS）。 */
 export const photoParallaxSchema = z.object({
@@ -148,10 +154,12 @@ export const photoParallaxSchema = z.object({
   focusBlur: z.number().nullable(),
   focusBlurOn: parallaxFocusBlurOnSchema.nullable(),
   disabled: z.boolean().nullable(),
+  cutoff: z.number().min(0).max(1).nullable().optional(),
+  layer: parallaxLayerSchema.nullable().optional(),
 });
 export type PhotoParallax = z.infer<typeof photoParallaxSchema>;
 
-/** PATCH 内部形状：12 键全部可选可 null（值域校验带范围提示）。 */
+/** PATCH 内部形状：14 键全部可选可 null（值域校验带范围提示）。 */
 export const photoParallaxUpdateSchema = z.object({
   strength: z
     .number()
@@ -195,12 +203,19 @@ export const photoParallaxUpdateSchema = z.object({
     .optional(),
   focusBlurOn: parallaxFocusBlurOnSchema.nullable().optional(),
   disabled: z.boolean().nullable().optional(),
+  cutoff: z
+    .number()
+    .min(0, "cutoff 范围 0–1")
+    .max(1, "cutoff 范围 0–1")
+    .nullable()
+    .optional(),
+  layer: parallaxLayerSchema.nullable().optional(),
 });
 export type PhotoParallaxUpdate = z.infer<typeof photoParallaxUpdateSchema>;
 
-/** 逐键取默认值后的 12 项实际生效参数。 */
+/** 逐键取默认值后的 14 项实际生效参数。 */
 export type ResolvedPhotoParallax = {
-  [K in keyof PhotoParallax]: NonNullable<PhotoParallax[K]>;
+  [K in keyof PhotoParallax]-?: NonNullable<PhotoParallax[K]>;
 };
 
 /** 应用默认（组件 0.3.3 DEFAULTS；用户指定 idle 默认 sway）。 */
@@ -217,6 +232,8 @@ export const DEFAULT_PARALLAX_PARAMS: ResolvedPhotoParallax = {
   focusBlur: 0,
   focusBlurOn: "always",
   disabled: false,
+  cutoff: 0.6,
+  layer: "image",
 };
 
 /** 稀疏参数逐键 `??` 合并默认值（0 / false 是合法值，不能用 `||`）。 */
@@ -237,6 +254,8 @@ export function resolvePhotoParallax(
     focusBlur: params?.focusBlur ?? DEFAULT_PARALLAX_PARAMS.focusBlur,
     focusBlurOn: params?.focusBlurOn ?? DEFAULT_PARALLAX_PARAMS.focusBlurOn,
     disabled: params?.disabled ?? DEFAULT_PARALLAX_PARAMS.disabled,
+    cutoff: params?.cutoff ?? 0.6,
+    layer: params?.layer ?? "image",
   };
 }
 

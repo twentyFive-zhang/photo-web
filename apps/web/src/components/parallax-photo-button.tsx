@@ -18,6 +18,8 @@ export function ParallaxPhotoButton({
   title,
   exif,
   caption,
+  width,
+  height,
 }: {
   src: string;
   depthSrc: string;
@@ -26,6 +28,8 @@ export function ParallaxPhotoButton({
   title?: string | null;
   exif?: string | null;
   caption?: string | null;
+  width?: number;
+  height?: number;
 }) {
   const [open, setOpen] = useState(false);
   const { effectEnabled, ready, setEffectEnabled } =
@@ -40,6 +44,8 @@ export function ParallaxPhotoButton({
     title,
     exif,
     caption,
+    width,
+    height,
   };
 
   return (
