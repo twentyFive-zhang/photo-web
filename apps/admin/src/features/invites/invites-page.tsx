@@ -73,7 +73,7 @@ export function InvitesPage() {
 
   return (
     <AdminShell>
-      <main className="mx-auto min-h-screen max-w-5xl space-y-6 p-4 sm:p-8">
+      <main className="mx-auto flex-1 w-full max-w-5xl space-y-6 p-4 sm:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <h1 className="flex items-center gap-2 text-2xl font-medium">

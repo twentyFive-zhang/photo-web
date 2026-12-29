@@ -11,7 +11,7 @@ export const metadata = {
 
 export default function AlbumsPage() {
   return (
-    <main className="mx-auto min-h-screen max-w-5xl space-y-8 px-6 py-16">
+    <main className="mx-auto w-full flex-1 max-w-5xl space-y-8 px-6 py-16">
       <header className="space-y-2">
         <p className="text-xs uppercase tracking-[0.35em] text-neutral-500">
           Albums

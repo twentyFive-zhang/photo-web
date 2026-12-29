@@ -446,7 +446,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const album = albumQuery.data;
 
   return (
-    <main className="mx-auto min-h-screen max-w-6xl space-y-6 p-4 sm:p-8">
+    <main className="mx-auto flex-1 w-full max-w-6xl space-y-6 p-4 sm:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
           <Link

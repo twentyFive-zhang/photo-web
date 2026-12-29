@@ -34,7 +34,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-neutral-400">
+      <div className="flex min-h-dvh items-center justify-center text-neutral-400">
         加载中…
       </div>
     );

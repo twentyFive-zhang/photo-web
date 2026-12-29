@@ -121,7 +121,7 @@ export function PhotosPage() {
 
   return (
     <AdminShell>
-      <main className="mx-auto min-h-screen max-w-6xl space-y-6 p-4 sm:p-8">
+      <main className="mx-auto flex-1 w-full max-w-6xl space-y-6 p-4 sm:p-8">
         <div className="space-y-1">
           <h1 className="flex items-center gap-2 text-2xl font-medium">
             <Images size={22} />

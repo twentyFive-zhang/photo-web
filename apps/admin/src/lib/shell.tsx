@@ -53,8 +53,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-neutral-800">
+    <div className="flex min-h-dvh flex-col">
+      <header className="shrink-0 border-b border-neutral-800">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8 sm:py-4">
           <nav className="flex flex-wrap gap-4 sm:gap-6">
             <Link

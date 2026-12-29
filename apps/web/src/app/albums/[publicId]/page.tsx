@@ -42,7 +42,7 @@ export async function generateMetadata({
 
 export default function AlbumDetailPage({ params }: PageProps) {
   return (
-    <main className="mx-auto min-h-screen max-w-6xl space-y-8 px-6 py-16">
+    <main className="mx-auto w-full flex-1 max-w-6xl space-y-8 px-6 py-16">
       <header className="space-y-3">
         <Link
           className="text-sm text-neutral-500 transition-colors hover:text-neutral-300"

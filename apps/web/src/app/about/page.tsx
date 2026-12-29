@@ -9,7 +9,7 @@ export const metadata = {
 
 export default function AboutPage() {
   return (
-    <main className="mx-auto min-h-[70vh] max-w-2xl space-y-6 px-6 py-16">
+    <main className="mx-auto w-full flex-1 max-w-2xl space-y-6 px-6 py-16">
       <h1 className="text-3xl font-medium tracking-tight">关于</h1>
       <Suspense fallback={<p className="text-neutral-500">加载中…</p>}>
         <AboutContent />

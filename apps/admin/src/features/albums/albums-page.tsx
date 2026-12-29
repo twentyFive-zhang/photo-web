@@ -72,7 +72,7 @@ export function AlbumsPage() {
 
   return (
     <AdminShell>
-      <main className="mx-auto min-h-screen max-w-4xl space-y-8 p-4 sm:p-8">
+      <main className="mx-auto flex-1 w-full max-w-4xl space-y-8 p-4 sm:p-8">
         <h1 className="flex items-center gap-2 text-2xl font-medium">
           <FolderOpen size={22} />
           专辑
