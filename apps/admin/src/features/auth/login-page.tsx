@@ -50,7 +50,7 @@ export function LoginPage() {
   const [mode, setMode] = useState<"login" | "register">("login");
 
   // 登录页不展示聊天助手：未登录时兜底清理气泡/脚本/配置（ADR 0009），
-  // 覆盖登出竞态、会话失效等未走 handleLogout 显式清理的路径。
+  // 登出、登出竞态、会话失效等路径统一在此清理，确保登录页无气泡残留。
   useEffect(() => {
     if (!user) {
       cleanupDifyChatWidget();

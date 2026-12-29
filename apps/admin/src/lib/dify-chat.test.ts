@@ -156,7 +156,7 @@ describe("buildDifyChatConfig", () => {
       token: "webapp-token",
       baseUrl: "https://dify.jiangliuer.online",
       routeSegment: "chat",
-      inputs: { username: "alice" },
+      inputs: { username: "alice", nickname: "alice" },
       systemVariables: { user_id: "alice" },
       dynamicScript: true,
     });
@@ -166,12 +166,34 @@ describe("buildDifyChatConfig", () => {
     );
   });
 
-  test("超管 admin 同样注入 username", () => {
+  test("超管 admin 同样注入 username，nickname 未设置时回落 username", () => {
     const settings = resolveDifyChatSettings(ENV);
     if (!settings) throw new Error("settings should resolve");
     const config = buildDifyChatConfig(settings, "admin");
-    expect(config.inputs.username).toBe("admin");
+    expect(config.inputs).toEqual({ username: "admin", nickname: "admin" });
     expect(config.systemVariables.user_id).toBe("admin");
+  });
+
+  test("昵称：有昵称注入昵称，空/null/纯空白回落用户名（JIANGLIUER-540 昵称修订）", () => {
+    const settings = resolveDifyChatSettings(ENV);
+    if (!settings) throw new Error("settings should resolve");
+    expect(buildDifyChatConfig(settings, "alice", "爱丽丝")).toEqual({
+      token: "webapp-token",
+      baseUrl: "https://dify.jiangliuer.online",
+      routeSegment: "chat",
+      inputs: { username: "alice", nickname: "爱丽丝" },
+      systemVariables: { user_id: "alice" },
+      dynamicScript: true,
+    });
+    for (const nickname of [null, undefined, "", "   "]) {
+      const config = buildDifyChatConfig(settings, "alice", nickname);
+      expect(config.inputs).toEqual({ username: "alice", nickname: "alice" });
+      expect(config.systemVariables.user_id).toBe("alice");
+    }
+    expect(buildDifyChatConfig(settings, "alice", "  阿丽  ").inputs).toEqual({
+      username: "alice",
+      nickname: "阿丽",
+    });
   });
 });
 
@@ -205,7 +227,7 @@ describe("createDifyChatController", () => {
       token: "webapp-token",
       baseUrl: "https://dify.jiangliuer.online",
       routeSegment: "chat",
-      inputs: { username: "alice" },
+      inputs: { username: "alice", nickname: "alice" },
       systemVariables: { user_id: "alice" },
       dynamicScript: true,
     });
@@ -217,7 +239,7 @@ describe("createDifyChatController", () => {
     expect(script?.src.startsWith("https://")).toBe(true);
   });
 
-  test("重复调用同用户名只注入一次（StrictMode 双挂载 / SPA 路由切换）", () => {
+  test("重复调用同用户名+昵称只注入一次（StrictMode 双挂载 / SPA 路由切换）", () => {
     const { events, state, dom } = createFakeDom();
     const controller = createDifyChatController(ENV, dom);
     controller.mount("alice");
@@ -227,6 +249,37 @@ describe("createDifyChatController", () => {
     expect(state.scripts).toHaveLength(1);
     expect(events.filter((event) => event === "appendScript")).toHaveLength(1);
     expect(events.filter((event) => event === "setConfig")).toHaveLength(1);
+
+    // 显式传入与回落值相同的昵称同样幂等
+    const withNickname = createFakeDom();
+    const controllerWithNickname = createDifyChatController(
+      ENV,
+      withNickname.dom,
+    );
+    controllerWithNickname.mount("alice", "爱丽丝");
+    controllerWithNickname.mount("alice", "爱丽丝");
+    expect(withNickname.state.scripts).toHaveLength(1);
+    expect(
+      withNickname.events.filter((event) => event === "appendScript"),
+    ).toHaveLength(1);
+  });
+
+  test("同用户名改昵称：清理旧气泡并按新昵称重新注入", () => {
+    const { state, dom } = createFakeDom();
+    const controller = createDifyChatController(ENV, dom);
+    controller.mount("alice");
+    simulateEmbedExecution(state);
+
+    controller.mount("alice", "爱丽丝");
+
+    expect(state.nodes.size).toBe(0);
+    expect(state.config?.inputs).toEqual({
+      username: "alice",
+      nickname: "爱丽丝",
+    });
+    expect(state.config?.systemVariables.user_id).toBe("alice");
+    expect(state.scripts).toHaveLength(1);
+    expect(state.removedScripts).toHaveLength(1);
   });
 
   test("登出清理：移除气泡 DOM、注入样式、脚本标签与全局配置", () => {
@@ -267,7 +320,10 @@ describe("createDifyChatController", () => {
 
     expect(state.nodes.size).toBe(0);
     expect(state.injectedStyles).toBe(0);
-    expect(state.config?.inputs.username).toBe("bob");
+    expect(state.config?.inputs).toEqual({
+      username: "bob",
+      nickname: "bob",
+    });
     expect(state.config?.systemVariables.user_id).toBe("bob");
     expect(state.scripts).toHaveLength(1);
     expect(state.scripts[0]?.src).toBe(
@@ -289,7 +345,10 @@ describe("createDifyChatController", () => {
     expect(state.removedScripts).toHaveLength(1);
 
     controller.mount("alice");
-    expect(state.config?.inputs.username).toBe("alice");
+    expect(state.config?.inputs).toEqual({
+      username: "alice",
+      nickname: "alice",
+    });
     expect(state.scripts).toHaveLength(1);
   });
 

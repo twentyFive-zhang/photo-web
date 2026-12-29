@@ -6,9 +6,9 @@
  * 登出/清理时移除气泡 DOM、embed 注入的 `<style>`、脚本标签与全局配置。
  * 构建期 env 任一缺失/为空或 baseUrl 非 https → 静默关闭；脚本加载失败静默降级。
  *
- * chatflow 侧手工前置（Dify 编辑器，代码无法代劳）：给「开始」节点加隐藏输入
- * 变量 `username`（text-input / Hidden），prompt 引用 `{{#start.username#}}`，
- * 改完重新发布——当前已发布版本开始节点 `variables: []`，嵌入传 inputs 不生效。
+ * chatflow 侧输入变量（已完成，2026-12-29）：开始节点隐藏输入 `username`（稳定标识）
+ * 与 `nickname`（展示称呼，未设置时回落 username），均 text-input/Hidden/非必填；
+ * prompt 当前未引用，后续如需称呼可引用 `{{#start.nickname#}}` 并重新发布。
  */
 
 export const DIFY_CHAT_ROUTE_SEGMENT = "chat";
@@ -39,7 +39,7 @@ export interface DifyChatConfig {
   token: string;
   baseUrl: string;
   routeSegment: typeof DIFY_CHAT_ROUTE_SEGMENT;
-  inputs: { username: string };
+  inputs: { username: string; nickname: string };
   systemVariables: { user_id: string };
   dynamicScript: true;
 }
@@ -96,16 +96,26 @@ export function resolveDifyChatSettings(
   return { baseUrl, token };
 }
 
+/** 规范化昵称：空/纯空白回落 username（展示称呼用，JIANGLIUER-540 昵称修订）。 */
+function resolveDifyNickname(
+  username: string,
+  nickname?: string | null,
+): string {
+  const trimmed = typeof nickname === "string" ? nickname.trim() : "";
+  return trimmed || username;
+}
+
 /** 组装 window.difyChatbotConfig（ADR 0009 约定字段）。 */
 export function buildDifyChatConfig(
   settings: DifyChatSettings,
   username: string,
+  nickname?: string | null,
 ): DifyChatConfig {
   return {
     token: settings.token,
     baseUrl: settings.baseUrl,
     routeSegment: DIFY_CHAT_ROUTE_SEGMENT,
-    inputs: { username },
+    inputs: { username, nickname: resolveDifyNickname(username, nickname) },
     systemVariables: { user_id: username },
     dynamicScript: true,
   };
@@ -181,8 +191,8 @@ export function createBrowserDifyChatDom(
 }
 
 export interface DifyChatController {
-  /** 已登录时注入；同用户名重复调用只注入一次，换用户名先清理再注入。 */
-  mount(username: string): void;
+  /** 已登录时注入；同用户名+昵称重复调用只注入一次，变更时先清理再注入。 */
+  mount(username: string, nickname?: string | null): void;
   /** 移除气泡 DOM / 注入样式 / 脚本标签 / 全局配置（幂等）。 */
   cleanup(): void;
 }
@@ -199,6 +209,7 @@ export function createDifyChatController(
 ): DifyChatController {
   const settings = resolveDifyChatSettings(env);
   let activeUsername: string | null = null;
+  let activeNickname: string | null = null;
   let generation = 0;
 
   function removeWidgetDom() {
@@ -210,6 +221,7 @@ export function createDifyChatController(
   function cleanup() {
     generation += 1;
     activeUsername = null;
+    activeNickname = null;
     removeWidgetDom();
     dom.setConfig(undefined);
     if (settings) {
@@ -239,7 +251,7 @@ export function createDifyChatController(
     cleanup();
   }
 
-  function mount(username: string) {
+  function mount(username: string, nickname?: string | null) {
     const normalized = username.trim();
     // env 缺失/为空：功能静默关闭，不触碰 DOM
     if (!settings) {
@@ -249,16 +261,23 @@ export function createDifyChatController(
       cleanup();
       return;
     }
-    if (activeUsername === normalized) {
+    const normalizedNickname = resolveDifyNickname(normalized, nickname);
+    if (
+      activeUsername === normalized &&
+      activeNickname === normalizedNickname
+    ) {
       return;
     }
     if (activeUsername !== null) {
       cleanup();
     }
     activeUsername = normalized;
+    activeNickname = normalizedNickname;
     const gen = generation;
     // 必须先写全局配置再插脚本：embed.min.js 执行时立即读取该配置
-    dom.setConfig(buildDifyChatConfig(settings, normalized));
+    dom.setConfig(
+      buildDifyChatConfig(settings, normalized, normalizedNickname),
+    );
     dom.appendScript({
       id: settings.token,
       src: difyEmbedScriptUrl(settings.baseUrl),
