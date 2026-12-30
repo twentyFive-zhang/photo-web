@@ -5,8 +5,10 @@ import {
   dateKeyOf,
   formatChatDate,
   formatChatTime,
+  isBotMessage,
   isOwnMessage,
   mergeChatMessages,
+  shouldStartBotTyping,
 } from "./chat-items";
 
 function localDate(
@@ -149,6 +151,89 @@ describe("buildChatItems", () => {
       self,
     );
     expect(items.map((item) => item.kind)).toEqual(["message"]);
+  });
+
+  test("bot 消息渲染为非 own、fromBot=true（左对齐 + 客服名字/图标）", () => {
+    const items = buildChatItems(
+      [
+        message("m1"),
+        message("m2", {
+          senderKind: "bot",
+          senderKey: "bot",
+          senderName: "客服",
+          content: "这是客服回复",
+        }),
+      ],
+      self,
+    );
+    const botItem = items[2];
+    expect(botItem?.kind).toBe("message");
+    if (botItem?.kind === "message") {
+      expect(botItem.own).toBe(false);
+      expect(botItem.fromBot).toBe(true);
+      expect(botItem.message.senderName).toBe("客服");
+      expect(botItem.message.content).toBe("这是客服回复");
+    }
+    const ownItem = items[1];
+    if (ownItem?.kind === "message") {
+      expect(ownItem.fromBot).toBe(false);
+    }
+  });
+});
+
+describe("客服消息与「客服正在输入…」触发判定", () => {
+  const self = { senderKind: "guest" as const, senderKey: "guest-1" };
+
+  test("isBotMessage 仅 bot senderKind 为真", () => {
+    expect(isBotMessage(message("m1"))).toBe(false);
+    expect(
+      isBotMessage(message("m2", { senderKind: "user", senderKey: "u1" })),
+    ).toBe(false);
+    expect(
+      isBotMessage(
+        message("m3", {
+          senderKind: "bot",
+          senderKey: "bot",
+          senderName: "客服",
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test("shouldStartBotTyping：仅自己发出的含 @客服 的非 bot 消息为真", () => {
+    expect(
+      shouldStartBotTyping(message("m1", { content: "@客服 你好" }), self),
+    ).toBe(true);
+    expect(
+      shouldStartBotTyping(message("m2", { content: "你好 @客服 请问" }), self),
+    ).toBe(true);
+    // 自己发的普通消息不触发
+    expect(
+      shouldStartBotTyping(message("m3", { content: "大家好" }), self),
+    ).toBe(false);
+    // 别人发的含 @客服 消息不触发本地占位
+    expect(
+      shouldStartBotTyping(
+        message("m4", { content: "@客服 你好", senderKey: "guest-2" }),
+        self,
+      ),
+    ).toBe(false);
+    // bot 自己发的消息（即便含 @客服）不触发
+    expect(
+      shouldStartBotTyping(
+        message("m5", {
+          content: "@客服 我是客服",
+          senderKind: "bot",
+          senderKey: "bot",
+          senderName: "客服",
+        }),
+        self,
+      ),
+    ).toBe(false);
+    // 未加入/无身份不触发
+    expect(
+      shouldStartBotTyping(message("m6", { content: "@客服 你好" }), null),
+    ).toBe(false);
   });
 });
 
