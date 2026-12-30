@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { BadRequestException } from "@nestjs/common";
 import {
   buildSocialProfileUrl,
@@ -15,7 +15,10 @@ import {
 } from "@photo/shared";
 import type { PrismaService } from "../prisma/prisma.service.js";
 import type { StorageService } from "../storage/storage.service.js";
-import { SettingsService } from "./settings.service.js";
+import {
+  SettingsService,
+  SOCIAL_QR_ORPHAN_SWEEP_INTERVAL_MS,
+} from "./settings.service.js";
 
 /**
  * 社交平台改造（JIANGLIUER-558）单测：
@@ -702,6 +705,178 @@ describe("SettingsService", () => {
     const updateCase = makeService({}, { failList: true });
     const updated = await updateCase.service.update({ siteDescription: "x" });
     expect(updated.siteDescription).toBe("x");
+  });
+
+  test("update：删除旧二维码前按最新已落库配置再校验（并发保存安全）", async () => {
+    const oldKey = "settings/social-qr-old.png";
+    const now = new Date();
+    let row = settingRow({
+      socialLinks: [{ platform: "wechat", username: "wx", qrKey: oldKey }],
+    });
+    const prisma = {
+      siteSetting: {
+        upsert: async () => row,
+        update: async (args: { data: Record<string, unknown> }) => {
+          row = { ...row, ...args.data, updatedAt: now };
+          // 模拟并发保存：另一标签页刚把旧 key 存回配置
+          row = {
+            ...row,
+            socialLinks: [
+              { platform: "wechat", username: "wx", qrKey: oldKey },
+            ],
+          };
+          return row;
+        },
+      },
+    } as unknown as PrismaService;
+    const deleted: string[][] = [];
+    const storage = {
+      deleteMany: async (keys: string[]) => {
+        deleted.push(keys);
+      },
+      list: async () => [],
+      publicUrl: (key: string) => `/media/${key}`,
+    } as unknown as StorageService;
+    const service = new SettingsService(prisma, storage);
+
+    await service.update({
+      socialLinks: [{ platform: "wechat", username: "wx", qrKey: null }],
+    });
+
+    expect(deleted).toEqual([]);
+  });
+
+  test("sweepOrphanSocialQr：后台扫描清理过期孤儿，保留引用中与保护期内对象", async () => {
+    const now = Date.now();
+    const old = new Date(now - 2 * 60 * 60 * 1000);
+    const fresh = new Date(now);
+    const keep = "settings/social-qr-keep.png";
+    const oldOrphan = "settings/social-qr-old-orphan.png";
+    const freshOrphan = "settings/social-qr-fresh.png";
+    const { service, deleted, listCalls } = makeService(
+      {
+        socialLinks: [{ platform: "wechat", username: "wx", qrKey: keep }],
+      },
+      {
+        files: [
+          { key: keep, lastModified: old },
+          { key: oldOrphan, lastModified: old },
+          { key: freshOrphan, lastModified: fresh },
+        ],
+      },
+    );
+
+    const swept = await service.sweepOrphanSocialQr();
+
+    expect(listCalls).toEqual(["settings/social-qr-"]);
+    expect(swept).toEqual([oldOrphan]);
+    expect(deleted).toEqual([[oldOrphan]]);
+  });
+
+  test("sweepOrphanSocialQr：读取已落库引用失败时跳过清理（不盲删）", async () => {
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const prisma = {
+      siteSetting: {
+        upsert: async () => {
+          throw new Error("db down");
+        },
+        update: async () => {
+          throw new Error("db down");
+        },
+      },
+    } as unknown as PrismaService;
+    const deleted: string[][] = [];
+    const listCalls: string[] = [];
+    const storage = {
+      deleteMany: async (keys: string[]) => {
+        deleted.push(keys);
+      },
+      list: async (prefix: string) => {
+        listCalls.push(prefix);
+        return [{ key: "settings/social-qr-old.png", lastModified: old }];
+      },
+      publicUrl: (k: string) => `/media/${k}`,
+    } as unknown as StorageService;
+    const service = new SettingsService(prisma, storage);
+
+    await expect(service.sweepOrphanSocialQr()).resolves.toEqual([]);
+    expect(listCalls).toEqual([]);
+    expect(deleted).toEqual([]);
+  });
+
+  test("sweepOrphanSocialQr：串行防重入，失败不影响主流程", async () => {
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const { service, listCalls, deleted } = makeService(
+      {},
+      {
+        files: [
+          { key: "settings/social-qr-old-orphan.png", lastModified: old },
+        ],
+      },
+    );
+
+    const [first, second] = await Promise.all([
+      service.sweepOrphanSocialQr(),
+      service.sweepOrphanSocialQr(),
+    ]);
+
+    expect(listCalls).toHaveLength(1);
+    expect(first).toEqual(["settings/social-qr-old-orphan.png"]);
+    expect(second).toEqual([]);
+    expect(deleted).toEqual([["settings/social-qr-old-orphan.png"]]);
+
+    const failing = makeService({}, { failList: true });
+    await expect(failing.service.sweepOrphanSocialQr()).resolves.toEqual([]);
+  });
+
+  test("onApplicationBootstrap：启动立即清理历史遗留孤儿；定时器生命周期正确", async () => {
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const oldOrphan = "settings/social-qr-legacy-orphan.png";
+    const { service, deleted, listCalls } = makeService(
+      {},
+      {
+        files: [{ key: oldOrphan, lastModified: old }],
+      },
+    );
+    let unrefCalled = 0;
+    const fakeTimer = {
+      unref: () => {
+        unrefCalled += 1;
+      },
+    } as unknown as ReturnType<typeof setInterval>;
+    const fakeSetInterval = (() => fakeTimer) as unknown as typeof setInterval;
+    const setIntervalSpy = spyOn(globalThis, "setInterval").mockImplementation(
+      fakeSetInterval,
+    );
+    const clearIntervalSpy = spyOn(
+      globalThis,
+      "clearInterval",
+    ).mockImplementation((() => undefined) as unknown as typeof clearInterval);
+    try {
+      await service.onApplicationBootstrap();
+      expect(deleted).toEqual([[oldOrphan]]);
+      expect(listCalls).toEqual(["settings/social-qr-"]);
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(setIntervalSpy.mock.calls[0]?.[1]).toBe(
+        SOCIAL_QR_ORPHAN_SWEEP_INTERVAL_MS,
+      );
+      expect(unrefCalled).toBe(1);
+
+      // 重复 bootstrap 幂等：不重复注册定时器
+      await service.onApplicationBootstrap();
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      service.onModuleDestroy();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(clearIntervalSpy.mock.calls[0]?.[0]).toBe(fakeTimer);
+
+      service.onModuleDestroy();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      service.onModuleDestroy();
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
   });
 });
 
