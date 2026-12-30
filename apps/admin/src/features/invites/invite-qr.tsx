@@ -49,16 +49,16 @@ export function InviteQrThumb({
   return (
     <button
       aria-label={label}
-      className="block rounded-md bg-white p-1 transition-opacity hover:opacity-80"
+      className="block shrink-0 rounded-md bg-white p-1 transition-opacity hover:opacity-80"
       onClick={onClick}
       title="点击放大二维码"
       type="button"
     >
       {dataUrl ? (
         // biome-ignore lint/performance/noImgElement: data URL 由 qrcode 库本地生成，不走 next/image
-        <img alt={label} className="size-14" src={dataUrl} />
+        <img alt={label} className="size-14 max-w-none" src={dataUrl} />
       ) : (
-        <span className="block size-14 animate-pulse rounded bg-neutral-200" />
+        <span className="block size-14 shrink-0 animate-pulse rounded bg-neutral-200" />
       )}
     </button>
   );
