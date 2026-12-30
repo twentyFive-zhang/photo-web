@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { SiteNav } from "@/components/site-nav";
 import { loadSettings } from "@/lib/settings";
 
 const NAV_ITEMS = [
@@ -19,17 +20,7 @@ export async function SiteHeader() {
         >
           {settings.siteName}
         </Link>
-        <nav className="flex gap-6">
-          {NAV_ITEMS.map((item) => (
-            <Link
-              className="text-sm text-neutral-400 transition-colors hover:text-neutral-100"
-              href={item.href}
-              key={item.href}
-            >
-              {item.label}
-            </Link>
-          ))}
-        </nav>
+        <SiteNav items={NAV_ITEMS} />
       </div>
     </header>
   );
