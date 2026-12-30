@@ -58,7 +58,11 @@ export function toChatMessageView(row: ChatMessage): ChatMessageView {
     room: row.room as ChatRoom,
     senderKind: row.senderKind,
     senderKey:
-      row.senderKind === "guest" ? (row.guestId ?? "") : (row.userId ?? ""),
+      row.senderKind === "guest"
+        ? (row.guestId ?? "")
+        : row.senderKind === "user"
+          ? (row.userId ?? "")
+          : "bot",
     senderName: row.senderName,
     content: deleted ? "" : row.content,
     createdAt: row.createdAt.toISOString(),
@@ -147,6 +151,13 @@ export class ChatService implements OnApplicationBootstrap, OnModuleDestroy {
       },
     });
     return toChatMessageView(row);
+  }
+
+  /** 统计某时间点之后落库的 bot 消息数（客服全站每日上限用，跨房间合计，JIANGLIUER-570）。 */
+  async countBotMessagesSince(since: Date): Promise<number> {
+    return this.prisma.chatMessage.count({
+      where: { senderKind: "bot", createdAt: { gte: since } },
+    });
   }
 
   /** 按 (createdAt, id) 倒序取一页，再升序返回；before 为已加载的最早消息 id。 */

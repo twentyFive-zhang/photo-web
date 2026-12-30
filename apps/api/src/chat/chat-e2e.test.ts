@@ -22,6 +22,7 @@ import {
 } from "./chat.controller.js";
 import { ChatGateway } from "./chat.gateway.js";
 import { ChatService } from "./chat.service.js";
+import { ChatBotService } from "./chat-bot.service.js";
 
 /**
  * 聊天室端到端测试（JIANGLIUER-567）：真 Nest 应用（真路由 + 真 AuthGuard + 真
@@ -51,7 +52,7 @@ interface FakeUser {
 interface FakeChatMessage {
   id: string;
   room: string;
-  senderKind: "guest" | "user";
+  senderKind: "guest" | "user" | "bot";
   guestId: string | null;
   userId: string | null;
   senderName: string;
@@ -71,6 +72,13 @@ interface FakeChatBannedWord {
   id: string;
   word: string;
   createdAt: Date;
+}
+
+interface FakeChatBotConversation {
+  id: string;
+  room: string;
+  principalKey: string;
+  conversationId: string;
 }
 
 type Where = Record<string, unknown>;
@@ -94,11 +102,17 @@ function dateCondition(rowDate: Date, condition: unknown): boolean {
   if (condition instanceof Date) {
     return rowDate.getTime() === condition.getTime();
   }
-  const cond = condition as { lt?: Date; gt?: Date };
+  const cond = condition as { lt?: Date; gt?: Date; gte?: Date; lte?: Date };
   if (cond.lt !== undefined && !(rowDate.getTime() < cond.lt.getTime())) {
     return false;
   }
   if (cond.gt !== undefined && !(rowDate.getTime() > cond.gt.getTime())) {
+    return false;
+  }
+  if (cond.gte !== undefined && !(rowDate.getTime() >= cond.gte.getTime())) {
+    return false;
+  }
+  if (cond.lte !== undefined && !(rowDate.getTime() <= cond.lte.getTime())) {
     return false;
   }
   return true;
@@ -111,6 +125,12 @@ class InMemoryChatPrisma {
   chatMessages: FakeChatMessage[] = [];
   chatBans: FakeChatBan[] = [];
   chatBannedWords: FakeChatBannedWord[] = [];
+  chatBotConversations: FakeChatBotConversation[] = [];
+  siteSettingRow: {
+    id: string;
+    chatBotEnabled: boolean;
+    chatBotDailyLimit: number;
+  } | null = null;
   private seq = 0;
   private lastTimestamp = 0;
 
@@ -162,7 +182,7 @@ class InMemoryChatPrisma {
   addMessage(
     input: Partial<FakeChatMessage> & {
       room: string;
-      senderKind: "guest" | "user";
+      senderKind: "guest" | "user" | "bot";
       senderName: string;
       content: string;
     },
@@ -189,6 +209,12 @@ class InMemoryChatPrisma {
   ): boolean {
     if (!where) return true;
     if (typeof where.room === "string" && row.room !== where.room) return false;
+    if (
+      typeof where.senderKind === "string" &&
+      row.senderKind !== where.senderKind
+    ) {
+      return false;
+    }
     if (where.deletedAt === null && row.deletedAt !== null) return false;
     if (where.id !== undefined && !idCondition(row.id, where.id)) return false;
     if (
@@ -327,6 +353,9 @@ class InMemoryChatPrisma {
       );
       return { count: before - this.chatMessages.length };
     },
+    count: async (args: { where?: Where }) =>
+      this.chatMessages.filter((row) => this.matchMessageWhere(row, args.where))
+        .length,
   };
 
   chatBan = {
@@ -399,6 +428,103 @@ class InMemoryChatPrisma {
         count += 1;
       }
       return { count };
+    },
+  };
+
+  siteSetting = {
+    findUnique: async (args: { where: { id: string } }) => {
+      if (args.where.id !== "singleton" || this.siteSettingRow === null) {
+        return null;
+      }
+      return {
+        chatBotEnabled: this.siteSettingRow.chatBotEnabled,
+        chatBotDailyLimit: this.siteSettingRow.chatBotDailyLimit,
+      };
+    },
+    upsert: async (args: {
+      where: { id: string };
+      update?: { chatBotEnabled?: boolean; chatBotDailyLimit?: number };
+      create?: Record<string, unknown>;
+    }) => {
+      if (this.siteSettingRow === null) {
+        this.siteSettingRow = {
+          id: "singleton",
+          chatBotEnabled:
+            (args.create?.chatBotEnabled as boolean | undefined) ?? true,
+          chatBotDailyLimit:
+            (args.create?.chatBotDailyLimit as number | undefined) ?? 200,
+        };
+      } else {
+        if (args.update?.chatBotEnabled !== undefined) {
+          this.siteSettingRow.chatBotEnabled = args.update.chatBotEnabled;
+        }
+        if (args.update?.chatBotDailyLimit !== undefined) {
+          this.siteSettingRow.chatBotDailyLimit = args.update.chatBotDailyLimit;
+        }
+      }
+      return {
+        chatBotEnabled: this.siteSettingRow.chatBotEnabled,
+        chatBotDailyLimit: this.siteSettingRow.chatBotDailyLimit,
+      };
+    },
+  };
+
+  chatBotConversation = {
+    findUnique: async (args: {
+      where: { room_principalKey: { room: string; principalKey: string } };
+    }) => {
+      const key = args.where.room_principalKey;
+      const row = this.chatBotConversations.find(
+        (item) =>
+          item.room === key.room && item.principalKey === key.principalKey,
+      );
+      return row ? { ...row } : null;
+    },
+    upsert: async (args: {
+      where: { room_principalKey: { room: string; principalKey: string } };
+      update: { conversationId?: string };
+      create: { room?: string; principalKey?: string; conversationId?: string };
+    }) => {
+      const key = args.where.room_principalKey;
+      const existing = this.chatBotConversations.find(
+        (item) =>
+          item.room === key.room && item.principalKey === key.principalKey,
+      );
+      if (existing) {
+        if (args.update.conversationId !== undefined) {
+          existing.conversationId = args.update.conversationId;
+        }
+        return { ...existing };
+      }
+      const row: FakeChatBotConversation = {
+        id: this.nextId("conv"),
+        room: args.create.room ?? key.room,
+        principalKey: args.create.principalKey ?? key.principalKey,
+        conversationId: args.create.conversationId ?? "",
+      };
+      this.chatBotConversations.push(row);
+      return { ...row };
+    },
+    deleteMany: async (args: {
+      where?: { room?: string; principalKey?: string };
+    }) => {
+      const before = this.chatBotConversations.length;
+      this.chatBotConversations = this.chatBotConversations.filter((item) => {
+        if (
+          typeof args.where?.room === "string" &&
+          item.room !== args.where.room
+        ) {
+          return true;
+        }
+        if (
+          typeof args.where?.principalKey === "string" &&
+          item.principalKey !== args.where.principalKey
+        ) {
+          return true;
+        }
+        return false;
+      });
+      return { count: before - this.chatBotConversations.length };
     },
   };
 }
@@ -580,10 +706,15 @@ function sleep(ms: number): Promise<void> {
 async function createApp(
   fake: InMemoryChatPrisma,
   sessions: MemorySessionService,
+  configOverrides: Record<string, unknown> = {},
 ) {
   const config = {
     get: (key: string, fallback?: unknown) =>
-      key === "NODE_ENV" ? "test" : fallback,
+      key in configOverrides
+        ? configOverrides[key]
+        : key === "NODE_ENV"
+          ? "test"
+          : fallback,
   };
 
   @Module({
@@ -592,6 +723,7 @@ async function createApp(
     providers: [
       ChatService,
       ChatGateway,
+      ChatBotService,
       { provide: PrismaService, useValue: fake },
       { provide: SessionService, useValue: sessions },
       { provide: ConfigService, useValue: config },
@@ -1298,6 +1430,412 @@ describe("超管聊天管理 HTTP 与保留期清理", () => {
       await a.close();
       await b.close();
       await app.close();
+    }
+  });
+});
+
+// ---------- 聊天室「常在客服」（JIANGLIUER-570）端到端 ----------
+
+interface FakeDifyRequest {
+  authorization: string | null;
+  body: {
+    inputs?: Record<string, string>;
+    query?: string;
+    user?: string;
+    response_mode?: string;
+    conversation_id?: string;
+  };
+}
+
+/** 本机假 Dify Service API：记录 /v1/chat-messages 请求并按 handler 返回。 */
+function startFakeDify(
+  respond: (
+    request: FakeDifyRequest,
+    index: number,
+  ) => Response | Promise<Response>,
+) {
+  const requests: FakeDifyRequest[] = [];
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== "/v1/chat-messages" || req.method !== "POST") {
+        return new Response("not found", { status: 404 });
+      }
+      const body = (await req.json()) as FakeDifyRequest["body"];
+      const record: FakeDifyRequest = {
+        authorization: req.headers.get("authorization"),
+        body,
+      };
+      requests.push(record);
+      return respond(record, requests.length - 1);
+    },
+  });
+  return {
+    requests,
+    baseUrl: `http://127.0.0.1:${server.port}/v1`,
+    stop: () => {
+      server.stop(true);
+    },
+  };
+}
+
+const DIFY_CONFIG_KEYS = {
+  DIFY_FRONT_CHAT_API_KEY: "app-front-key",
+  DIFY_ADMIN_CHAT_API_KEY: "app-admin-key",
+};
+
+/** 发送并消费客户端自己的消息广播（含其他客户端），返回落库后的消息视图。 */
+async function sendExpectOwn(
+  sender: TestClient,
+  others: TestClient[],
+  content: string,
+) {
+  sender.send({ type: "send", content });
+  const own = (await sender.waitForType("msg")).message;
+  for (const other of others) {
+    await other.waitForType("msg");
+  }
+  return own;
+}
+
+/** 发送 @客服 并等待客服回复广播到本人与房间其他客户端。 */
+async function sendExpectBotReply(
+  sender: TestClient,
+  others: TestClient[],
+  content: string,
+) {
+  const own = await sendExpectOwn(sender, others, content);
+  const bot = (await sender.waitForType("msg")).message;
+  for (const other of others) {
+    const otherBot = (await other.waitForType("msg")).message;
+    expect(otherBot.id).toBe(bot.id);
+  }
+  return { own, bot };
+}
+
+describe("聊天室客服：公开房间端到端（@客服 触发/续聊/新访客/不递归/历史/删除）", () => {
+  test("@客服 触发回复并全员广播；续聊带 conversation_id；换访客新会话；空问题只报触发者；普通消息与 bot 回复不触发", async () => {
+    const fake = new InMemoryChatPrisma();
+    const sessions = new MemorySessionService();
+    const { adminCookie } = await seedWorld(fake, sessions);
+    const dify = startFakeDify((request) =>
+      Response.json({
+        answer: `回答:${request.body.query ?? ""}`,
+        conversation_id:
+          request.body.conversation_id ?? `conv-${request.body.user ?? ""}`,
+      }),
+    );
+    const { app, wsUrl, call } = await createApp(fake, sessions, {
+      ...DIFY_CONFIG_KEYS,
+      DIFY_SERVICE_API_BASE: dify.baseUrl,
+    });
+    const a = await connect(wsUrl);
+    const b = await connect(wsUrl);
+    let late: TestClient | null = null;
+    try {
+      await joinPublic(a, G1, "甲");
+      await joinPublic(b, G2, "乙");
+      await a.waitForType("presence");
+
+      // 首次 @客服：触发者与房间其他成员都收到 bot 消息
+      const first = await sendExpectBotReply(a, [b], "  @客服 怎么联系站长 ");
+      expect(first.own).toMatchObject({
+        senderKind: "guest",
+        senderName: "甲",
+        content: "@客服 怎么联系站长",
+      });
+      expect(first.bot).toMatchObject({
+        room: "public",
+        senderKind: "bot",
+        senderKey: "bot",
+        senderName: "客服",
+        content: "回答:怎么联系站长",
+        deleted: false,
+      });
+      expect(dify.requests).toHaveLength(1);
+      expect(dify.requests[0]).toMatchObject({
+        authorization: "Bearer app-front-key",
+        body: {
+          query: "怎么联系站长",
+          user: `guest:${G1}`,
+          inputs: { nickname: "甲" },
+          response_mode: "blocking",
+        },
+      });
+      expect(dify.requests[0]?.body).not.toHaveProperty("conversation_id");
+
+      // 同一访客再问：续同一 Dify 会话（带 conversation_id）
+      await sleep(1100);
+      const second = await sendExpectBotReply(a, [b], "@客服 那开放时间呢");
+      expect(second.bot.content).toBe("回答:那开放时间呢");
+      expect(dify.requests).toHaveLength(2);
+      expect(dify.requests[1]?.body.conversation_id).toBe(`conv-guest:${G1}`);
+      expect(dify.requests[1]?.body.user).toBe(`guest:${G1}`);
+      expect(fake.chatBotConversations).toHaveLength(1);
+
+      // 换访客：新 Dify 会话（不带 conversation_id）
+      const third = await sendExpectBotReply(b, [a], "@客服 你好");
+      expect(third.bot.content).toBe("回答:你好");
+      expect(dify.requests).toHaveLength(3);
+      expect(dify.requests[2]?.body.user).toBe(`guest:${G2}`);
+      expect(dify.requests[2]?.body.inputs).toEqual({ nickname: "乙" });
+      expect(dify.requests[2]?.body).not.toHaveProperty("conversation_id");
+
+      // 普通消息不触发；bot 回复不触发（不产生新请求）
+      await sleep(1100);
+      await sendExpectOwn(a, [b], "普通消息");
+      await sleep(150);
+      expect(dify.requests).toHaveLength(3);
+
+      // @客服 后无问题：只对触发者报 BOT_BAD_TRIGGER，不调 Dify，不广播 error
+      await sleep(1100);
+      await sendExpectOwn(a, [b], "@客服");
+      const badTrigger = await a.waitForType("error");
+      expect(badTrigger).toEqual({
+        type: "error",
+        code: "BOT_BAD_TRIGGER",
+        message: "在 @客服 后面写下问题",
+      });
+      await sleep(150);
+      expect(b.inbox.some((item) => item.type === "error")).toBe(false);
+      expect(dify.requests).toHaveLength(3);
+
+      // 新加入者初始历史包含 bot 消息（senderKind=bot、senderName=客服）
+      late = await connect(wsUrl);
+      const lateWelcome = await joinPublic(late, G3, "丙");
+      const botInHistory = lateWelcome.welcome.messages.find(
+        (item) => item.senderKind === "bot",
+      );
+      expect(botInHistory).toMatchObject({
+        senderKind: "bot",
+        senderKey: "bot",
+        senderName: "客服",
+        content: "回答:怎么联系站长",
+      });
+
+      // 超管管理列表可见 bot 消息；删除 bot 消息广播 deleted
+      const list = await call("/admin/chat/messages?room=public&limit=100", {
+        cookie: adminCookie,
+      });
+      expect(list.status).toBe(200);
+      const listedBot = (
+        list.data as {
+          messages: Array<Record<string, unknown>>;
+        }
+      ).messages.find((item) => item.id === first.bot.id);
+      expect(listedBot).toMatchObject({
+        senderKind: "bot",
+        senderName: "客服",
+        guestId: null,
+        userId: null,
+        content: "回答:怎么联系站长",
+      });
+
+      const del = await call(`/admin/chat/messages/${first.bot.id}`, {
+        method: "DELETE",
+        cookie: adminCookie,
+      });
+      expect(del.status).toBe(204);
+      expect(await a.waitForType("deleted")).toEqual({
+        type: "deleted",
+        id: first.bot.id,
+      });
+      expect(await b.waitForType("deleted")).toEqual({
+        type: "deleted",
+        id: first.bot.id,
+      });
+    } finally {
+      await late?.close();
+      await a.close();
+      await b.close();
+      await app.close();
+      dify.stop();
+    }
+  });
+});
+
+describe("聊天室客服：后台房间与超管设置（开关/日上限/权限/不可撤回）", () => {
+  test("bot-settings 读写权限与校验；关闭→BOT_DISABLED；开启→后台 chatflow 回复；bot 消息不可撤回可删除；每日上限跨房间合计", async () => {
+    const fake = new InMemoryChatPrisma();
+    const sessions = new MemorySessionService();
+    const { adminUser, bobUser, adminCookie, bobCookie } = await seedWorld(
+      fake,
+      sessions,
+    );
+    const dify = startFakeDify((request) =>
+      Response.json({
+        answer: `后台回答:${request.body.query ?? ""}`,
+        conversation_id:
+          request.body.conversation_id ?? `conv-${request.body.user ?? ""}`,
+      }),
+    );
+    const { app, wsUrl, call } = await createApp(fake, sessions, {
+      ...DIFY_CONFIG_KEYS,
+      DIFY_SERVICE_API_BASE: dify.baseUrl,
+    });
+    const adminClient = await connect(wsUrl, { cookie: adminCookie });
+    const bobClient = await connect(wsUrl, { cookie: bobCookie });
+    let guest: TestClient | null = null;
+    try {
+      await joinAdmin(adminClient);
+      await joinAdmin(bobClient);
+      await adminClient.waitForType("presence");
+
+      // 权限：未登录 401、普通用户 403；超管可读默认设置
+      expect((await call("/admin/chat/bot-settings")).status).toBe(401);
+      expect(
+        (await call("/admin/chat/bot-settings", { cookie: bobCookie })).status,
+      ).toBe(403);
+      const initial = await call("/admin/chat/bot-settings", {
+        cookie: adminCookie,
+      });
+      expect(initial.status).toBe(200);
+      expect(initial.data).toEqual({ enabled: true, dailyLimit: 200 });
+      expect(
+        (
+          await call("/admin/chat/bot-settings", {
+            method: "PUT",
+            cookie: bobCookie,
+            body: { enabled: true, dailyLimit: 10 },
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await call("/admin/chat/bot-settings", {
+            method: "PUT",
+            cookie: adminCookie,
+            body: { enabled: true, dailyLimit: 0 },
+          })
+        ).status,
+      ).toBe(400);
+
+      // 关闭开关：@客服 只对触发者报 BOT_DISABLED，不调 Dify
+      const off = await call("/admin/chat/bot-settings", {
+        method: "PUT",
+        cookie: adminCookie,
+        body: { enabled: false, dailyLimit: 5 },
+      });
+      expect(off.status).toBe(200);
+      expect(off.data).toEqual({ enabled: false, dailyLimit: 5 });
+      await sendExpectOwn(bobClient, [adminClient], "@客服 怎么用邀请码");
+      expect(await bobClient.waitForType("error")).toEqual({
+        type: "error",
+        code: "BOT_DISABLED",
+        message: "客服暂未开启",
+      });
+      await sleep(150);
+      expect(adminClient.inbox.some((item) => item.type === "error")).toBe(
+        false,
+      );
+      expect(dify.requests).toHaveLength(0);
+
+      // 重新开启：后台房间走后台 chatflow（后台 key、user:<userId>、nickname+username）
+      const on = await call("/admin/chat/bot-settings", {
+        method: "PUT",
+        cookie: adminCookie,
+        body: { enabled: true, dailyLimit: 5 },
+      });
+      expect(on.status).toBe(200);
+      await sleep(1100);
+      const bobReply = await sendExpectBotReply(
+        bobClient,
+        [adminClient],
+        "@客服 怎么建专辑",
+      );
+      expect(bobReply.bot).toMatchObject({
+        room: "admin",
+        senderKind: "bot",
+        senderKey: "bot",
+        senderName: "客服",
+        content: "后台回答:怎么建专辑",
+      });
+      expect(dify.requests).toHaveLength(1);
+      expect(dify.requests[0]).toMatchObject({
+        authorization: "Bearer app-admin-key",
+        body: {
+          query: "怎么建专辑",
+          user: `user:${bobUser.id}`,
+          inputs: { nickname: "小明", username: "bob" },
+          response_mode: "blocking",
+        },
+      });
+
+      // 管理列表可见 bot 消息；bot 消息不可被用户撤回（403），超管可删除（广播 deleted）
+      const list = await call("/admin/chat/messages?room=admin&limit=50", {
+        cookie: adminCookie,
+      });
+      expect(list.status).toBe(200);
+      const listedBot = (
+        list.data as { messages: Array<Record<string, unknown>> }
+      ).messages.find((item) => item.id === bobReply.bot.id);
+      expect(listedBot).toMatchObject({
+        senderKind: "bot",
+        senderName: "客服",
+        guestId: null,
+        userId: null,
+      });
+      const recall = await call(
+        `/admin/chat/messages/${bobReply.bot.id}/recall`,
+        { method: "POST", cookie: bobCookie },
+      );
+      expect(recall.status).toBe(403);
+
+      // 超管（另一主体）触发后台客服：正常回复
+      const adminReply = await sendExpectBotReply(
+        adminClient,
+        [bobClient],
+        "@客服 后台怎么同步网盘",
+      );
+      expect(adminReply.bot.content).toBe("后台回答:后台怎么同步网盘");
+      expect(dify.requests).toHaveLength(2);
+      expect(dify.requests[1]).toMatchObject({
+        authorization: "Bearer app-admin-key",
+        body: {
+          user: `user:${adminUser.id}`,
+          inputs: { nickname: "admin", username: "admin" },
+        },
+      });
+
+      const adminDelete = await call(
+        `/admin/chat/messages/${bobReply.bot.id}`,
+        { method: "DELETE", cookie: adminCookie },
+      );
+      expect(adminDelete.status).toBe(204);
+      expect(await bobClient.waitForType("deleted")).toEqual({
+        type: "deleted",
+        id: bobReply.bot.id,
+      });
+      expect(await adminClient.waitForType("deleted")).toEqual({
+        type: "deleted",
+        id: bobReply.bot.id,
+      });
+
+      // 每日上限跨房间合计：当日已 2 条 bot 消息（后台房间），上限调到 2 后公开房间也被拒
+      const limit2 = await call("/admin/chat/bot-settings", {
+        method: "PUT",
+        cookie: adminCookie,
+        body: { enabled: true, dailyLimit: 2 },
+      });
+      expect(limit2.data).toEqual({ enabled: true, dailyLimit: 2 });
+      guest = await connect(wsUrl);
+      const guestWelcome = await joinPublic(guest, G3, "丙");
+      expect(guestWelcome.welcome.catchup).toBe(false);
+      await sendExpectOwn(guest, [], "@客服 你好");
+      expect(await guest.waitForType("error")).toEqual({
+        type: "error",
+        code: "BOT_LIMITED",
+        message: "客服今日回复已达上限，请明天再试",
+      });
+      await sleep(150);
+      expect(dify.requests).toHaveLength(2);
+    } finally {
+      await guest?.close();
+      await adminClient.close();
+      await bobClient.close();
+      await app.close();
+      dify.stop();
     }
   });
 });

@@ -60,9 +60,11 @@ enum UserRole {
 }
 
 // 聊天消息发送者类型（JIANGLIUER-567）：guest 访客（公开房间匿名）/ user 已登录用户（后台房间）
+// bot 为房间「常在客服」机器人（JIANGLIUER-570，senderName「客服」）
 enum ChatSenderKind {
   guest
   user
+  bot
 }
 
 /// 租户（ADR 0008）：每个注册用户 = 一个独立租户（1:1，租户名 = 用户名）。
@@ -391,6 +393,20 @@ model ChatBannedWord {
   createdAt DateTime @default(now())
 }
 
+/// 聊天室「常在客服」Dify 会话映射（JIANGLIUER-570）：每个房间内每个主体独立会话；
+/// principalKey：公开房间 guest:<guestId>，后台房间 user:<userId>（同时作为 Dify user 字段）；
+/// 收到 conversation_completed 400 时清映射重开新会话（重试一次）。
+model ChatBotConversation {
+  id             String   @id @default(cuid())
+  room           String
+  principalKey   String
+  conversationId String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([room, principalKey])
+}
+
 model SiteSetting {
   id                String   @id @default("singleton")
   siteName          String   @default("江流儿的奇奇怪怪收集站")
@@ -401,6 +417,9 @@ model SiteSetting {
   socialLinks       Json?
   // 每日凌晨自动扫描网盘增量（下行同步）
   netdiskDailyScan  Boolean  @default(true)
+  // 聊天室「常在客服」（JIANGLIUER-570）：开关 + 全站每日回复上限（当日 bot 消息数跨房间合计）
+  chatBotEnabled     Boolean @default(true)
+  chatBotDailyLimit  Int     @default(200)
   // 最近一次下行扫描报告（ pendingCount/pendingFiles/pathsRefreshed/masterLost 等）
   netdiskScanReport Json?
   // 托管文件登记（直接上传到网盘、不属于照片流程的文件 fsId/path 列表，

@@ -17,12 +17,15 @@ import type {
   ChatBanInput,
   ChatBannedWords,
   ChatBannedWordsInput,
+  ChatBotSettings,
+  ChatBotSettingsInput,
   ChatRoom,
 } from "@photo/shared";
 import {
   chatAdminMessagesQuerySchema,
   chatBanInputSchema,
   chatBannedWordsInputSchema,
+  chatBotSettingsInputSchema,
 } from "@photo/shared";
 import {
   CurrentUser,
@@ -34,10 +37,13 @@ import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 import { ChatGateway } from "./chat.gateway.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ChatService } from "./chat.service.js";
+// biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
+import { ChatBotService } from "./chat-bot.service.js";
 
 /**
  * 超管聊天管理（JIANGLIUER-567）：看/删公开（及后台）房间消息、清空公开房间、
  * 封禁/解封访客（guestId 黑名单）、维护敏感词表。全部仅超管（@SuperAdmin）。
+ * JIANGLIUER-570 追加：客服设置（开关 + 每日上限）读写。
  */
 @SuperAdmin()
 @Controller("admin/chat")
@@ -45,6 +51,7 @@ export class ChatModerationController {
   constructor(
     private readonly chat: ChatService,
     private readonly gateway: ChatGateway,
+    private readonly chatBot: ChatBotService,
   ) {}
 
   /** 房间消息列表（含已删除状态与发送者 guestId/userId），按时间倒序分页。 */
@@ -114,6 +121,21 @@ export class ChatModerationController {
     body: ChatBannedWordsInput,
   ): Promise<ChatBannedWords> {
     return this.chat.setBannedWords(body.words).then((words) => ({ words }));
+  }
+
+  /** 客服设置（开关 + 全站每日上限）。 */
+  @Get("bot-settings")
+  getBotSettings(): Promise<ChatBotSettings> {
+    return this.chatBot.getSettings();
+  }
+
+  /** 保存客服设置（开关 + 全站每日上限）。 */
+  @Put("bot-settings")
+  updateBotSettings(
+    @Body(new ZodValidationPipe(chatBotSettingsInputSchema))
+    body: ChatBotSettingsInput,
+  ): Promise<ChatBotSettings> {
+    return this.chatBot.updateSettings(body);
   }
 }
 

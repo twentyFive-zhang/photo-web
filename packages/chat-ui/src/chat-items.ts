@@ -1,4 +1,8 @@
-import type { ChatMessageView, ChatSenderKind } from "@photo/shared";
+import {
+  CHAT_BOT_MENTION,
+  type ChatMessageView,
+  type ChatSenderKind,
+} from "@photo/shared";
 
 /** 当前身份（用于判断消息是否「自己的」：靠右显示）。 */
 export interface ChatSelfIdentity {
@@ -9,7 +13,14 @@ export interface ChatSelfIdentity {
 export type ChatRenderItem =
   | { kind: "date"; key: string; dateKey: string; label: string }
   | { kind: "recalled"; key: string; id: string }
-  | { kind: "message"; key: string; message: ChatMessageView; own: boolean };
+  | {
+      kind: "message";
+      key: string;
+      message: ChatMessageView;
+      own: boolean;
+      /** 是否客服（bot）消息：非 own、左对齐、名字「客服」+ 机器人图标。 */
+      fromBot: boolean;
+    };
 
 export function isOwnMessage(
   message: ChatMessageView,
@@ -19,6 +30,26 @@ export function isOwnMessage(
     self !== null &&
     message.senderKind === self.senderKind &&
     message.senderKey === self.senderKey
+  );
+}
+
+/** 是否为房间客服（bot）消息（JIANGLIUER-570）。 */
+export function isBotMessage(message: ChatMessageView): boolean {
+  return message.senderKind === "bot";
+}
+
+/**
+ * 自己刚发出的消息是否应触发本地「客服正在输入…」占位（JIANGLIUER-570）：
+ * 仅自己的（非 bot）消息且正文含 @客服 触发词。
+ */
+export function shouldStartBotTyping(
+  message: ChatMessageView,
+  self: ChatSelfIdentity | null,
+): boolean {
+  return (
+    !isBotMessage(message) &&
+    isOwnMessage(message, self) &&
+    message.content.includes(CHAT_BOT_MENTION)
   );
 }
 
@@ -74,6 +105,7 @@ export function buildChatItems(
         key: `msg-${message.id}`,
         message,
         own: isOwnMessage(message, self),
+        fromBot: isBotMessage(message),
       });
     }
   }

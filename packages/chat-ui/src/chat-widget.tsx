@@ -1,6 +1,9 @@
 "use client";
 
 import {
+  CHAT_BOT_MENTION,
+  CHAT_BOT_NAME,
+  CHAT_BOT_TYPING_TIMEOUT_MS,
   CHAT_GUEST_ID_REGEX,
   CHAT_MESSAGE_MAX_LENGTH,
   CHAT_ROOM_LABELS,
@@ -8,9 +11,10 @@ import {
   type ChatRoom,
   type ChatServerMessage,
   chatNicknameSchema,
+  isChatBotErrorCode,
   validateChatContentInput,
 } from "@photo/shared";
-import { MessageCircle, Pencil, Send, X } from "lucide-react";
+import { Bot, MessageCircle, Pencil, Send, X } from "lucide-react";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -33,6 +37,7 @@ import {
   formatChatTime,
   isOwnMessage,
   mergeChatMessages,
+  shouldStartBotTyping,
 } from "./chat-items";
 import { Bubble } from "./ui/bubble";
 import { Button } from "./ui/button";
@@ -164,6 +169,10 @@ export function ChatWidget({
   const [editingNickname, setEditingNickname] = useState(false);
   const [draft, setDraft] = useState("");
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  /** 触发者本地「客服正在输入…」占位（不广播；收到 bot 消息/error/35s 超时消失）。 */
+  const [botTyping, setBotTyping] = useState(false);
+  /** 客服相关错误码（BOT_*）以 toast 展示。 */
+  const [botToast, setBotToast] = useState<string | null>(null);
 
   const clientRef = useRef<ChatClient | null>(null);
   const openRef = useRef(false);
@@ -172,6 +181,9 @@ export function ChatWidget({
   const hasMoreRef = useRef(false);
   const loadingMoreRef = useRef(false);
   const lastMessageIdRef = useRef<string | null>(null);
+  const botTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const botToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftRef = useRef<HTMLTextAreaElement | null>(null);
 
   const heading = title ?? CHAT_ROOM_LABELS[room];
   const isGuest = identityKind === "guest";
@@ -217,11 +229,53 @@ export function ChatWidget({
     setMessages(next);
   }, []);
 
+  const clearBotTyping = useCallback(() => {
+    if (botTypingTimerRef.current !== null) {
+      clearTimeout(botTypingTimerRef.current);
+      botTypingTimerRef.current = null;
+    }
+    setBotTyping(false);
+  }, []);
+
+  const startBotTyping = useCallback(() => {
+    setBotTyping(true);
+    if (botTypingTimerRef.current !== null) {
+      clearTimeout(botTypingTimerRef.current);
+    }
+    botTypingTimerRef.current = setTimeout(() => {
+      botTypingTimerRef.current = null;
+      setBotTyping(false);
+    }, CHAT_BOT_TYPING_TIMEOUT_MS);
+  }, []);
+
+  const showBotToast = useCallback((text: string) => {
+    setBotToast(text);
+    if (botToastTimerRef.current !== null) {
+      clearTimeout(botToastTimerRef.current);
+    }
+    botToastTimerRef.current = setTimeout(() => {
+      botToastTimerRef.current = null;
+      setBotToast(null);
+    }, 4_000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (botTypingTimerRef.current !== null) {
+        clearTimeout(botTypingTimerRef.current);
+      }
+      if (botToastTimerRef.current !== null) {
+        clearTimeout(botToastTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleServerEvent = useCallback(
     (event: ChatServerMessage) => {
       switch (event.type) {
         case "welcome": {
           setOnline(event.online);
+          clearBotTyping();
           const nextSelf: ChatSelfIdentity = {
             senderKind: event.senderKind,
             senderKey: event.senderKey,
@@ -255,6 +309,11 @@ export function ChatWidget({
           commitMessages(mergeChatMessages(messagesRef.current, [message]));
           lastMessageIdRef.current = message.id;
           setClearedNotice(false);
+          if (message.senderKind === "bot") {
+            clearBotTyping();
+          } else if (shouldStartBotTyping(message, selfRef.current)) {
+            startBotTyping();
+          }
           if (!openRef.current && !isOwnMessage(message, selfRef.current)) {
             setUnread((count) => count + 1);
           }
@@ -272,6 +331,7 @@ export function ChatWidget({
         }
         case "cleared": {
           commitMessages([]);
+          clearBotTyping();
           setClearedNotice(true);
           hasMoreRef.current = false;
           setHasMore(false);
@@ -297,6 +357,12 @@ export function ChatWidget({
           break;
         }
         case "error": {
+          clearBotTyping();
+          if (isChatBotErrorCode(event.code)) {
+            // 客服相关错误（BOT_*）只对触发者以 toast 展示，不常驻输入区。
+            showBotToast(event.message);
+            break;
+          }
           setErrorText(event.message);
           if (
             event.code === "BANNED" ||
@@ -311,7 +377,7 @@ export function ChatWidget({
           break;
       }
     },
-    [commitMessages, room],
+    [commitMessages, room, clearBotTyping, startBotTyping, showBotToast],
   );
 
   // reconnectNonce 参与 key：点击「重新连接」时变化以重建客户端
@@ -359,7 +425,12 @@ export function ChatWidget({
       join,
       ...(createSocket ? { createSocket } : {}),
       getLastMessageId: () => lastMessageIdRef.current,
-      onStatus: (next) => setStatus(next),
+      onStatus: (next) => {
+        setStatus(next);
+        if (next !== "connected") {
+          clearBotTyping();
+        }
+      },
       onEvent: handleServerEvent,
     });
     clientRef.current = client;
@@ -385,6 +456,7 @@ export function ChatWidget({
     guestId,
     nickname,
     commitMessages,
+    clearBotTyping,
   ]);
 
   const needsNickname = isGuest && !nickname && !fatalError;
@@ -459,6 +531,30 @@ export function ChatWidget({
     const element = event.target;
     element.style.height = "auto";
     element.style.height = `${Math.min(element.scrollHeight, 112)}px`;
+  }
+
+  /** 输入框旁「@客服」chip：在光标处插入 `@客服 ` 快捷提及客服。 */
+  function handleInsertBotMention(): void {
+    const mention = `${CHAT_BOT_MENTION} `;
+    const textarea = draftRef.current;
+    if (!textarea) {
+      setDraft((value) =>
+        value.length === 0 || value.endsWith(" ")
+          ? `${value}${mention}`
+          : `${value} ${mention}`,
+      );
+      return;
+    }
+    const start = textarea.selectionStart ?? draft.length;
+    const end = textarea.selectionEnd ?? draft.length;
+    setDraft(`${draft.slice(0, start)}${mention}${draft.slice(end)}`);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const position = start + mention.length;
+      textarea.setSelectionRange(position, position);
+      textarea.style.height = "auto";
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 112)}px`;
+    });
   }
 
   function handleLoadMore(): void {
@@ -551,8 +647,16 @@ export function ChatWidget({
       {open && (
         <section
           aria-label={heading}
-          className="flex h-[min(560px,calc(100dvh-6rem))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl"
+          className="relative flex h-[min(560px,calc(100dvh-6rem))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl"
         >
+          {botToast && (
+            <div
+              className="pointer-events-none absolute inset-x-3 bottom-24 z-10 rounded-lg border border-neutral-700 bg-neutral-800/95 px-3 py-2 text-center text-xs text-neutral-100 shadow-lg"
+              role="status"
+            >
+              {botToast}
+            </div>
+          )}
           <header className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-800 px-4 py-3">
             <div className="min-w-0">
               <h2 className="truncate text-sm font-medium text-neutral-100">
@@ -730,7 +834,18 @@ export function ChatWidget({
                   const canRecall = showModeration && !canModerate && item.own;
                   return (
                     <Message align={item.own ? "end" : "start"} key={item.key}>
-                      {!item.own && <MessageAvatar name={message.senderName} />}
+                      {!item.own &&
+                        (item.fromBot ? (
+                          <span
+                            aria-hidden="true"
+                            className="flex size-7 shrink-0 select-none items-center justify-center rounded-full bg-neutral-800 text-neutral-300"
+                            data-slot="message-avatar"
+                          >
+                            <Bot size={15} />
+                          </span>
+                        ) : (
+                          <MessageAvatar name={message.senderName} />
+                        ))}
                       <MessageContent>
                         <MessageMeta align={item.own ? "end" : "start"}>
                           {!item.own && (
@@ -784,6 +899,7 @@ export function ChatWidget({
                     </Message>
                   );
                 })}
+                {botTyping && <Marker>{`${CHAT_BOT_NAME}正在输入…`}</Marker>}
                 {statusLabel !== null && (
                   <Marker>
                     {statusLabel}
@@ -806,6 +922,19 @@ export function ChatWidget({
                     {errorText}
                   </p>
                 )}
+                <div className="mb-1.5 flex items-center gap-1.5 px-0.5">
+                  <button
+                    aria-label="提及客服"
+                    className="shrink-0 rounded-full border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300 transition-colors hover:border-neutral-500 hover:text-neutral-100"
+                    onClick={handleInsertBotMention}
+                    type="button"
+                  >
+                    {CHAT_BOT_MENTION}
+                  </button>
+                  <span className="truncate text-[11px] text-neutral-500">
+                    {`输入 ${CHAT_BOT_MENTION} 向客服提问`}
+                  </span>
+                </div>
                 <InputGroup>
                   <InputGroupTextarea
                     aria-label="聊天输入框"
@@ -813,9 +942,10 @@ export function ChatWidget({
                     onKeyDown={handleDraftKeyDown}
                     placeholder={
                       status === "connected"
-                        ? `以 ${selfDisplayName || "我"} 的身份说点什么…`
+                        ? `以 ${selfDisplayName || "我"} 的身份说点什么…（${CHAT_BOT_MENTION} 可咨询客服）`
                         : "连接中…"
                     }
+                    ref={draftRef}
                     rows={1}
                     value={draft}
                   />
