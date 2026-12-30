@@ -4,6 +4,8 @@ import { BadRequestException } from "@nestjs/common";
 import {
   buildSocialProfileUrl,
   deleteSocialQrInputSchema,
+  deleteTenantSocialQrInputSchema,
+  isTenantSocialQrKey,
   normalizeSocialLink,
   normalizeSocialLinks,
   publicSiteSettingSchema,
@@ -11,6 +13,8 @@ import {
   siteSettingSchema,
   socialLinkSchema,
   socialPlatformLabel,
+  tenantSocialQrPrefix,
+  updateProfileInputSchema,
   updateSiteSettingInputSchema,
 } from "@photo/shared";
 import type { PrismaService } from "../prisma/prisma.service.js";
@@ -730,5 +734,89 @@ describe("deleteSocialQrInputSchema", () => {
         false,
       );
     }
+  });
+});
+
+describe("租户社交平台二维码 key（JIANGLIUER-562）", () => {
+  test("tenantSocialQrPrefix 生成 tenants/<tenantId>/social-qr- 前缀", () => {
+    expect(tenantSocialQrPrefix("tenant_a")).toBe(
+      "tenants/tenant_a/social-qr-",
+    );
+  });
+
+  test("isTenantSocialQrKey：仅接受本租户前缀的合法 key", () => {
+    const own = "tenants/tenant_a/social-qr-0123456789ab.png";
+    expect(isTenantSocialQrKey(own, "tenant_a")).toBe(true);
+    expect(
+      isTenantSocialQrKey(
+        "tenants/tenant_a/social-qr-deadbeef.webp",
+        "tenant_a",
+      ),
+    ).toBe(true);
+    expect(
+      isTenantSocialQrKey("tenants/tenant_a/social-qr-abcdef.jpg", "tenant_a"),
+    ).toBe(true);
+    for (const key of [
+      // 他人租户
+      "tenants/tenant_b/social-qr-0123456789ab.png",
+      // 前缀相近的租户（tenant_ab 不是 tenant_a 的前缀匹配）
+      "tenants/tenant_ab/social-qr-0123456789ab.png",
+      // 站点设置前缀
+      "settings/social-qr-0123456789ab.png",
+      // 路径穿越 / 非法扩展名 / 大写 hex / 空 hex
+      "tenants/tenant_a/../tenant_b/social-qr-0123456789ab.png",
+      "tenants/tenant_a/social-qr-0123456789ab.gif",
+      "tenants/tenant_a/social-qr-ABC.png",
+      "tenants/tenant_a/social-qr-.png",
+      "",
+    ]) {
+      expect(isTenantSocialQrKey(key, "tenant_a")).toBe(false);
+    }
+    expect(isTenantSocialQrKey(own, "")).toBe(false);
+  });
+
+  test("deleteTenantSocialQrInputSchema 校验泛格式", () => {
+    for (const qrKey of [
+      "tenants/t1/social-qr-0a1b2c.png",
+      "tenants/tenant_a/social-qr-abcdef012345.jpg",
+      "tenants/tenant_a/social-qr-deadbeef.webp",
+    ]) {
+      expect(deleteTenantSocialQrInputSchema.parse({ qrKey })).toEqual({
+        qrKey,
+      });
+    }
+    for (const qrKey of [
+      "settings/social-qr-0a1b2c.png",
+      "tenants/t1/social-qr-../../etc/passwd.png",
+      "tenants/t1/social-qr-0a1b2c.gif",
+      "tenants/t1/social-qr-ABC.png",
+      "tenants/t1/wechat-qr-0a1b2c.png",
+      "",
+    ]) {
+      expect(deleteTenantSocialQrInputSchema.safeParse({ qrKey }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  test("updateProfileInputSchema：nickname / socialLinks 至少一个，socialLinks 最多 20 条", () => {
+    const link = { platform: "github", username: "foo", qrKey: null };
+    expect(
+      updateProfileInputSchema.safeParse({ socialLinks: [link] }).success,
+    ).toBe(true);
+    expect(
+      updateProfileInputSchema.safeParse({ nickname: "小明" }).success,
+    ).toBe(true);
+    expect(updateProfileInputSchema.safeParse({}).success).toBe(false);
+    expect(
+      updateProfileInputSchema.safeParse({
+        socialLinks: Array.from({ length: 20 }, () => link),
+      }).success,
+    ).toBe(true);
+    expect(
+      updateProfileInputSchema.safeParse({
+        socialLinks: Array.from({ length: 21 }, () => link),
+      }).success,
+    ).toBe(false);
   });
 });

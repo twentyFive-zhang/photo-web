@@ -31,6 +31,7 @@ export type {
   RegisterInput,
   ResetPasswordInput,
   SetUserDisabledInput,
+  TenantProfile,
   UpdateProfileInput,
   UserRole,
   UserSummary,
@@ -68,6 +69,7 @@ export {
   SESSION_TTL_DAYS,
   SESSION_USER_SET_PREFIX,
   setUserDisabledInputSchema,
+  tenantProfileSchema,
   updateProfileInputSchema,
   usernameSchema,
   userRoleSchema,
@@ -220,6 +222,7 @@ export {
 } from "./public.js";
 export type {
   DeleteSocialQrInput,
+  DeleteTenantSocialQrInput,
   SiteSetting,
   SocialLink,
   SocialPlatformDef,
@@ -230,8 +233,10 @@ export type {
 export {
   buildSocialProfileUrl,
   deleteSocialQrInputSchema,
+  deleteTenantSocialQrInputSchema,
   getSocialPlatform,
   isSocialPlatformKey,
+  isTenantSocialQrKey,
   normalizeSocialLink,
   normalizeSocialLinks,
   normalizeSocialUsername,
@@ -244,6 +249,8 @@ export {
   socialPlatformLabel,
   socialPlatformSchema,
   socialQrUploadResultSchema,
+  TENANT_SOCIAL_QR_KEY_REGEX,
+  tenantSocialQrPrefix,
   updateSiteSettingInputSchema,
 } from "./settings.js";
 export type { Tag } from "./tag.js";

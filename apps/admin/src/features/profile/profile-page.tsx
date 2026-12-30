@@ -1,11 +1,17 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { AuthUser, UpdateProfileInput } from "@photo/shared";
+import type {
+  SocialLink,
+  TenantProfile,
+  UpdateProfileInput,
+} from "@photo/shared";
 import { NICKNAME_MAX_LENGTH, updateProfileInputSchema } from "@photo/shared";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserRound } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
+import type { z } from "zod";
+import { SocialPlatformsSection } from "@/components/social-platforms-section";
 import { Button } from "@/components/ui/button";
 import {
   Form,
@@ -20,7 +26,15 @@ import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { AdminShell } from "@/lib/shell";
 
-/** 个人资料（ADR 0008 修订）：仅本人可改昵称（中文展示名）；用户名只读。 */
+const PROFILE_QUERY_KEY = ["profile"] as const;
+
+type ProfileFormInput = z.input<typeof updateProfileInputSchema>;
+type ProfileFormValues = z.output<typeof updateProfileInputSchema>;
+
+/**
+ * 个人资料（ADR 0008 修订 + JIANGLIUER-562）：仅本人可改昵称（中文展示名）与
+ * 本人租户的社交平台（平台下拉 + 用户名 + 平台二维码）；用户名只读。
+ */
 export function ProfilePage() {
   return (
     <AdminShell>
@@ -33,19 +47,26 @@ function ProfileForm() {
   const { user, setUser } = useAuth();
   const queryClient = useQueryClient();
   const [serverError, setServerError] = useState<string | null>(null);
-  const form = useForm<UpdateProfileInput>({
+  const [socialRevision, setSocialRevision] = useState(0);
+  const form = useForm<ProfileFormInput, unknown, ProfileFormValues>({
     resolver: zodResolver(updateProfileInputSchema),
     defaultValues: { nickname: user?.nickname ?? "" },
   });
 
+  const profileQuery = useQuery({
+    queryKey: PROFILE_QUERY_KEY,
+    queryFn: () => apiFetch<TenantProfile>("/admin/auth/profile"),
+  });
+
   const mutation = useMutation({
     mutationFn: (input: UpdateProfileInput) =>
-      apiFetch<AuthUser>("/admin/auth/profile", {
+      apiFetch<TenantProfile>("/admin/auth/profile", {
         method: "PATCH",
         body: JSON.stringify(input),
       }),
     onSuccess: (updated) => {
       setUser(updated);
+      queryClient.setQueryData(PROFILE_QUERY_KEY, updated);
       form.reset({ nickname: updated.nickname ?? "" });
       // 照片/专辑/邀请码/用户列表里的所有者与已对应租户展示名随昵称变化
       void queryClient.invalidateQueries();
@@ -58,8 +79,24 @@ function ProfileForm() {
     },
   });
 
+  const socialMutation = useMutation({
+    mutationFn: (socialLinks: SocialLink[]) =>
+      apiFetch<TenantProfile>("/admin/auth/profile", {
+        method: "PATCH",
+        body: JSON.stringify({ socialLinks }),
+      }),
+    onSuccess: (updated) => {
+      setUser(updated);
+      queryClient.setQueryData(PROFILE_QUERY_KEY, updated);
+      // 以保存结果为初始值重置社交平台表单（回显规范化后的值）
+      setSocialRevision((revision) => revision + 1);
+      toast.success("社交平台已保存");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   return (
-    <main className="mx-auto flex-1 w-full max-w-md space-y-6 p-4 sm:p-8">
+    <main className="mx-auto flex-1 w-full max-w-3xl space-y-6 p-4 sm:p-8">
       <h1 className="flex items-center gap-2 text-2xl font-medium">
         <UserRound size={22} />
         个人资料
@@ -109,6 +146,22 @@ function ProfileForm() {
           </Button>
         </form>
       </Form>
+      {profileQuery.isPending ? (
+        <p className="text-sm text-neutral-500">社交平台加载中…</p>
+      ) : profileQuery.isError ? (
+        <p className="text-sm text-red-400">
+          社交平台加载失败：{profileQuery.error.message}
+        </p>
+      ) : (
+        <SocialPlatformsSection
+          deleteUrl="/admin/auth/profile/social-qr"
+          initial={profileQuery.data.socialLinks}
+          key={`social-${socialRevision}`}
+          onSave={(socialLinks) => socialMutation.mutate(socialLinks)}
+          saving={socialMutation.isPending}
+          uploadUrl="/admin/auth/profile/social-qr"
+        />
+      )}
     </main>
   );
 }

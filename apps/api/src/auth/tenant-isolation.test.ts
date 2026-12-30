@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { describe, expect, test } from "bun:test";
 import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { publicAlbumSchema } from "@photo/shared";
 import { AlbumService } from "../album/album.service.js";
 import { FeaturedService } from "../featured/featured.service.js";
 import { PhotoService } from "../photo/photo.service.js";
@@ -243,6 +244,80 @@ describe("相册跨租户隔离（AlbumService）", () => {
 
     const detail = await service.getPublic("pub-t-alice");
     expect(detail.author).toBe("爱丽丝");
+  });
+
+  test("公开专辑详情输出作者社交平台 authorSocialLinks（链接/二维码/旧链接）；未配置为空数组", async () => {
+    const prisma = {
+      album: {
+        findUnique: async (args: {
+          where: { publicId?: string; shareToken?: string };
+        }) => {
+          const key = args.where.publicId ?? args.where.shareToken;
+          return {
+            publicId: "with-social",
+            title: "公开专辑",
+            description: null,
+            publishedAt: new Date("2026-01-01T00:00:00.000Z"),
+            tenant: {
+              name: "alice",
+              nickname: "爱丽丝",
+              socialLinks:
+                key === "with-social" || key === "share-t-alice"
+                  ? [
+                      {
+                        platform: "github",
+                        username: "octocat",
+                        qrKey: "tenants/t-alice/social-qr-aaaa.png",
+                      },
+                      { platform: "wechat", username: "wxid", qrKey: null },
+                      {
+                        platform: "other",
+                        username: "个人网站",
+                        qrKey: null,
+                        legacyUrl: "https://example.com/about",
+                      },
+                    ]
+                  : null,
+            },
+            members: [],
+          };
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new AlbumService(prisma, storage);
+
+    const detail = await service.getPublic("with-social");
+    expect(detail.author).toBe("爱丽丝");
+    expect(detail.authorSocialLinks).toEqual([
+      {
+        platform: "github",
+        label: "GitHub",
+        username: "octocat",
+        url: "https://github.com/octocat",
+        qrUrl: "/media/tenants/t-alice/social-qr-aaaa.png",
+      },
+      {
+        platform: "wechat",
+        label: "微信",
+        username: "wxid",
+        url: null,
+        qrUrl: null,
+      },
+      {
+        platform: "other",
+        label: "其他",
+        username: "个人网站",
+        url: "https://example.com/about",
+        qrUrl: null,
+      },
+    ]);
+    expect(publicAlbumSchema.parse(detail)).toEqual(detail);
+
+    const byShare = await service.getPublicByShareToken("share-t-alice");
+    expect(byShare.authorSocialLinks).toEqual(detail.authorSocialLinks);
+
+    const empty = await service.getPublic("no-social");
+    expect(empty.authorSocialLinks).toEqual([]);
   });
 
   test("后台专辑/照片输出 ownerNickname（不改变 ownerUsername 与租户名）", async () => {

@@ -100,6 +100,49 @@ async function AlbumContent({
           {album.description}
         </p>
       )}
+      {album.authorSocialLinks.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm uppercase tracking-[0.25em] text-neutral-500">
+            其他平台
+          </h2>
+          <ul className="flex flex-wrap gap-x-8 gap-y-5">
+            {album.authorSocialLinks.map((link) => (
+              <li
+                className="space-y-3"
+                key={`${link.platform}:${link.username}:${link.url ?? ""}:${link.qrUrl ?? ""}`}
+              >
+                {link.url ? (
+                  <a
+                    className="text-neutral-300 underline decoration-neutral-700 underline-offset-4 hover:decoration-neutral-400"
+                    href={link.url}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    {link.label} · {link.username}
+                  </a>
+                ) : (
+                  <span className="text-neutral-300">
+                    {link.label} · {link.username}
+                  </span>
+                )}
+                {link.qrUrl ? (
+                  <div className="space-y-2">
+                    {/* biome-ignore lint/performance/noImgElement: 二维码 URL 来自 API 存储（本地 /media），不走 next/image 优化 */}
+                    <img
+                      alt={`${link.label}二维码`}
+                      className="w-48 rounded-xl border border-neutral-800"
+                      src={link.qrUrl}
+                    />
+                    <p className="text-sm text-neutral-500">
+                      扫码添加 {link.label}
+                    </p>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <div>
         <CopyLinkButton />
       </div>

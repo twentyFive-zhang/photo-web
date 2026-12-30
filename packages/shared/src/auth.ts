@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { socialLinkSchema } from "./settings.js";
 
 /** 主租户名（= 内置超管 admin 的用户名）；存量数据全部归属该租户。 */
 export const MAIN_TENANT_NAME = "admin";
@@ -113,6 +114,12 @@ export const authUserSchema = z.object({
 });
 export type AuthUser = z.infer<typeof authUserSchema>;
 
+/** 个人资料视图（JIANGLIUER-562）：AuthUser + 本人租户的社交平台配置。 */
+export const tenantProfileSchema = authUserSchema.extend({
+  socialLinks: z.array(socialLinkSchema),
+});
+export type TenantProfile = z.infer<typeof tenantProfileSchema>;
+
 export const loginInputSchema = z.object({
   username: z.string().trim().min(1, "请输入账号"),
   password: z.string().min(1, "请输入密码"),
@@ -139,10 +146,19 @@ export const registerInputSchema = z.object({
 });
 export type RegisterInput = z.infer<typeof registerInputSchema>;
 
-/** 修改本人资料（昵称）：空串 = 清除昵称（回落显示用户名）。 */
-export const updateProfileInputSchema = z.object({
-  nickname: nicknameSchema,
-});
+/**
+ * 修改本人资料（JIANGLIUER-562）：昵称（空串 = 清除，回落显示用户名）与
+ * 本人租户社交平台（最多 20 条，平台二维码 key 须属于本租户前缀）均可选，至少提供一个。
+ */
+export const updateProfileInputSchema = z
+  .object({
+    nickname: nicknameSchema.optional(),
+    socialLinks: z.array(socialLinkSchema).max(20).optional(),
+  })
+  .refine(
+    (data) => data.nickname !== undefined || data.socialLinks !== undefined,
+    "至少提供一个要更新的字段",
+  );
 export type UpdateProfileInput = z.infer<typeof updateProfileInputSchema>;
 
 export const changePasswordInputSchema = z.object({
