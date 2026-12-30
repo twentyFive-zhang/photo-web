@@ -237,6 +237,39 @@ describe("客服消息与「客服正在输入…」触发判定", () => {
   });
 });
 
+describe("访客改昵称后的本人识别", () => {
+  test("历史与后续消息都按同一 guestId 识别为本人，旧消息保留发送时 senderName 快照", () => {
+    const self = { senderKind: "guest" as const, senderKey: "guest-1" };
+    const oldOwn = message("m1", {
+      senderKey: "guest-1",
+      senderName: "旧昵称",
+    });
+    const newOwn = message("m2", {
+      senderKey: "guest-1",
+      senderName: "新昵称",
+    });
+    // 昵称允许重名：同名但不同 guestId 的消息不是本人
+    const sameNameOther = message("m3", {
+      senderKey: "guest-2",
+      senderName: "新昵称",
+    });
+
+    expect(isOwnMessage(oldOwn, self)).toBe(true);
+    expect(isOwnMessage(newOwn, self)).toBe(true);
+    expect(isOwnMessage(sameNameOther, self)).toBe(false);
+
+    const items = buildChatItems([oldOwn, newOwn, sameNameOther], self);
+    const flags = items.flatMap((item) =>
+      item.kind === "message" ? [item.own] : [],
+    );
+    expect(flags).toEqual([true, true, false]);
+    const names = items.flatMap((item) =>
+      item.kind === "message" ? [item.message.senderName] : [],
+    );
+    expect(names).toEqual(["旧昵称", "新昵称", "新昵称"]);
+  });
+});
+
 describe("mergeChatMessages", () => {
   test("按 id 去重（后到覆盖先到）并按时间升序", () => {
     const existing = [

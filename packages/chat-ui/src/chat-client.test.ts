@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatServerMessage } from "@photo/shared";
+import type { ChatMessageView, ChatServerMessage } from "@photo/shared";
 import {
   ChatClient,
   type ChatClientStatus,
   type ChatSocketLike,
   resolveChatWsUrl,
 } from "./chat-client";
+import { buildChatItems, isOwnMessage, mergeChatMessages } from "./chat-items";
 
 class FakeSocket implements ChatSocketLike {
   readyState = 0;
@@ -344,6 +345,33 @@ describe("ChatClient", () => {
     });
   });
 
+  test("访客改昵称 reconnectWith 携带 lastMessageId 与新昵称（同一 guestId 增量重连）", () => {
+    const harness = createHarness({ lastMessageId: "msg-42" });
+    harness.client.connect();
+    harness.sockets[0]?.serverOpen();
+
+    harness.client.reconnectWith({ nickname: "新昵称" });
+    expect(harness.sockets).toHaveLength(2);
+    expect(harness.sockets[0]?.closed).toEqual({
+      code: 1000,
+      reason: "rejoin",
+    });
+    // 旧连接的迟到事件已解绑，不会再进入 onEvent
+    harness.sockets[0]?.serverMessage(
+      JSON.stringify({ type: "presence", room: "public", online: 9 }),
+    );
+    expect(harness.events).toHaveLength(0);
+
+    harness.sockets[1]?.serverOpen();
+    expect(harness.sockets[1]?.sentJson()[0]).toEqual({
+      type: "join",
+      room: "public",
+      guestId: "guest-1",
+      nickname: "新昵称",
+      lastMessageId: "msg-42",
+    });
+  });
+
   test("createSocket 抛错时进入退避重连而不是崩溃", () => {
     const timers = new FakeTimers();
     let calls = 0;
@@ -418,5 +446,143 @@ describe("resolveChatWsUrl", () => {
     } else {
       expect(url.endsWith("/api/chat/ws")).toBe(true);
     }
+  });
+});
+
+describe("访客改昵称（WS 客户端 + 渲染判定）", () => {
+  test("改昵称后旧消息保留旧 senderName 且在右侧，后续消息用新昵称且不触发未读", () => {
+    const guestId = "11111111-1111-4111-8111-111111111111";
+    const sockets: FakeSocket[] = [];
+    const events: ChatServerMessage[] = [];
+    let lastMessageId: string | null = null;
+    const client = new ChatClient({
+      url: "ws://localhost:3001/api/chat/ws",
+      join: { room: "public", guestId, nickname: "旧昵称" },
+      onEvent: (event) => events.push(event),
+      getLastMessageId: () => lastMessageId,
+      createSocket: (url) => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    const oldOwn: ChatMessageView = {
+      id: "m1",
+      room: "public",
+      senderKind: "guest",
+      senderKey: guestId,
+      senderName: "旧昵称",
+      content: "改名前",
+      createdAt: "2026-12-30T10:00:00.000Z",
+      deleted: false,
+    };
+
+    // 改名前的会话：welcome 返回自己旧昵称的消息
+    client.connect();
+    sockets[0]?.serverOpen();
+    sockets[0]?.serverMessage(
+      JSON.stringify({
+        type: "welcome",
+        room: "public",
+        senderKind: "guest",
+        senderKey: guestId,
+        senderName: "旧昵称",
+        canModerate: false,
+        online: 1,
+        messages: [oldOwn],
+        hasMore: false,
+        catchup: false,
+      } satisfies ChatServerMessage),
+    );
+    lastMessageId = oldOwn.id;
+
+    // 改昵称：同一客户端增量重连，服务端按 lastMessageId 补拉
+    client.reconnectWith({ nickname: "新昵称" });
+    sockets[1]?.serverOpen();
+    expect(sockets[1]?.sentJson()[0]).toEqual({
+      type: "join",
+      room: "public",
+      guestId,
+      nickname: "新昵称",
+      lastMessageId: "m1",
+    });
+    const otherWhileAway: ChatMessageView = {
+      ...oldOwn,
+      id: "m2",
+      senderKey: "22222222-2222-4222-8222-222222222222",
+      senderName: "路人",
+      content: "断线期间别人发的",
+      createdAt: "2026-12-30T10:01:00.000Z",
+    };
+    sockets[1]?.serverMessage(
+      JSON.stringify({
+        type: "welcome",
+        room: "public",
+        senderKind: "guest",
+        senderKey: guestId,
+        senderName: "新昵称",
+        canModerate: false,
+        online: 2,
+        messages: [otherWhileAway],
+        hasMore: false,
+        catchup: true,
+      } satisfies ChatServerMessage),
+    );
+    lastMessageId = otherWhileAway.id;
+    const newOwn: ChatMessageView = {
+      ...oldOwn,
+      id: "m3",
+      senderName: "新昵称",
+      content: "改名后",
+      createdAt: "2026-12-30T10:02:00.000Z",
+    };
+    sockets[1]?.serverMessage(
+      JSON.stringify({
+        type: "msg",
+        message: newOwn,
+      } satisfies ChatServerMessage),
+    );
+
+    // 身份由 welcome 的 senderKey 决定（guestId），不随昵称变化
+    const welcome = events.filter((event) => event.type === "welcome").at(-1);
+    expect(welcome?.type).toBe("welcome");
+    if (welcome?.type !== "welcome") {
+      return;
+    }
+    const self = {
+      senderKind: welcome.senderKind,
+      senderKey: welcome.senderKey,
+    };
+    expect(self).toEqual({ senderKind: "guest", senderKey: guestId });
+    expect(welcome.senderName).toBe("新昵称");
+
+    const msgEvent = events.at(-1);
+    expect(msgEvent?.type).toBe("msg");
+    if (msgEvent?.type !== "msg") {
+      return;
+    }
+
+    // catchup 增量与已有旧消息合并：旧消息保留发送时 senderName 快照且仍为本人
+    const merged = mergeChatMessages([oldOwn], welcome.messages);
+    const all = mergeChatMessages(merged, [msgEvent.message]);
+    const items = buildChatItems(all, self);
+    const ownFlags = items.flatMap((item) =>
+      item.kind === "message" ? [item.own] : [],
+    );
+    expect(ownFlags).toEqual([true, false, true]);
+    const senderNames = items.flatMap((item) =>
+      item.kind === "message" ? [item.message.senderName] : [],
+    );
+    expect(senderNames).toEqual(["旧昵称", "路人", "新昵称"]);
+
+    // 自己的后续消息（广播 msg）仍按 guestId 识别为本人 → 收起面板不累加未读
+    expect(isOwnMessage(msgEvent.message, self)).toBe(true);
+    // 昵称允许重名：同名但不同 guestId 不是本人
+    const sameNameOther: ChatMessageView = {
+      ...newOwn,
+      id: "m4",
+      senderKey: "22222222-2222-4222-8222-222222222222",
+    };
+    expect(isOwnMessage(sameNameOther, self)).toBe(false);
   });
 });

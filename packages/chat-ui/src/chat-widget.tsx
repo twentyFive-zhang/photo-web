@@ -151,6 +151,8 @@ export function ChatWidget({
   const hasMoreRef = useRef(false);
   const loadingMoreRef = useRef(false);
   const lastMessageIdRef = useRef<string | null>(null);
+  const nicknameRef = useRef<string | null>(null);
+  const joinedNicknameRef = useRef<string | null>(null);
   const botTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const botToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftRef = useRef<HTMLTextAreaElement | null>(null);
@@ -192,6 +194,11 @@ export function ChatWidget({
     }
     setHydrated(true);
   }, [isGuest]);
+
+  // 昵称镜像到 ref：连接 effect 只在需要重建连接时运行，不在改昵称时重置会话。
+  useEffect(() => {
+    nicknameRef.current = nickname;
+  }, [nickname]);
 
   const commitMessages = useCallback((next: ChatMessageView[]) => {
     messagesRef.current = next;
@@ -349,28 +356,31 @@ export function ChatWidget({
     [commitMessages, room, clearBotTyping, startBotTyping, showBotToast],
   );
 
-  // reconnectNonce 参与 key：点击「重新连接」时变化以重建客户端
+  // reconnectNonce 参与 key：点击「重新连接」时变化以重建客户端。
+  // 访客昵称不参与 key：改昵称只走 reconnectWith 增量重连，不重置当前会话与消息列表。
   const joinKey = isUser
     ? `user:${identityUserId ?? ""}:${room}:${reconnectNonce}`
     : guestId && nickname
-      ? `guest:${guestId}:${nickname}:${room}:${reconnectNonce}`
+      ? `guest:${guestId}:${room}:${reconnectNonce}`
       : null;
 
-  // 建立 / 重建 WS 连接（身份、昵称、连接参数或重试点击变化时）。
+  // 建立 / 重建 WS 连接（身份、房间、连接参数或重试点击变化时）。
   useEffect(() => {
     if (!hydrated || joinKey === null) {
       return;
     }
+    const currentNickname = nicknameRef.current;
     let join: ChatJoinPayload;
     let selfIdentity: ChatSelfIdentity;
     if (isUser && identityUserId !== null) {
       join = { room };
       selfIdentity = { senderKind: "user", senderKey: identityUserId };
       setServerName(identityDisplayName ?? identityUserId);
-    } else if (guestId && nickname) {
-      join = { room, guestId, nickname };
+    } else if (guestId && currentNickname) {
+      join = { room, guestId, nickname: currentNickname };
       selfIdentity = { senderKind: "guest", senderKey: guestId };
-      setServerName(nickname);
+      setServerName(currentNickname);
+      joinedNicknameRef.current = currentNickname;
     } else {
       return;
     }
@@ -423,10 +433,28 @@ export function ChatWidget({
     identityUserId,
     identityDisplayName,
     guestId,
-    nickname,
     commitMessages,
     clearBotTyping,
   ]);
+
+  // 访客改昵称：保留同一 guestId 会话与已加载消息，仅用新昵称增量重连；
+  // 服务端按 lastMessageId 补拉（catchup），旧消息保留发送时的 senderName 快照。
+  useEffect(() => {
+    if (!isGuest || !hydrated || !nickname) {
+      return;
+    }
+    const client = clientRef.current;
+    if (!client || joinedNicknameRef.current === nickname) {
+      return;
+    }
+    joinedNicknameRef.current = nickname;
+    // 重连会解绑旧连接：在途的「加载更早消息」请求不再返回，先复位加载态
+    if (loadingMoreRef.current) {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+    client.reconnectWith({ nickname });
+  }, [isGuest, hydrated, nickname]);
 
   // 昵称与 guestId 任一缺失都不构成完整访客身份：回到欢迎/昵称输入，由 handleStartGuest 补齐
   const hasGuestIdentity = guestId !== null && nickname !== null;
@@ -463,6 +491,7 @@ export function ChatWidget({
     }
     persistGuestIdentity(guestId, parsed.data);
     setNickname(parsed.data);
+    setServerName(parsed.data);
     setEditingNickname(false);
     setNicknameInput("");
     setNicknameError(null);
