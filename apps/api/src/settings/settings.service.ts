@@ -1,14 +1,30 @@
 import { randomBytes } from "node:crypto";
-import { Injectable, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import type {
   PublicSiteSetting,
   SiteSetting,
+  SocialQrUploadResult,
   UpdateSiteSettingInput,
+} from "@photo/shared";
+import {
+  buildSocialProfileUrl,
+  normalizeSocialLinks,
+  socialPlatformLabel,
 } from "@photo/shared";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { StorageService } from "../storage/storage.service.js";
+
+const SOCIAL_QR_MIME_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+};
 
 function toSiteSetting(setting: {
   siteName: string;
@@ -27,9 +43,8 @@ function toSiteSetting(setting: {
     about: setting.about,
     contactEmail: setting.contactEmail,
     wechatQrKey: setting.wechatQrKey,
-    socialLinks: Array.isArray(setting.socialLinks)
-      ? (setting.socialLinks as SiteSetting["socialLinks"])
-      : [],
+    // 兼容存量旧 `{label,url}` 与脏数据：读取时统一规范化为新结构
+    socialLinks: normalizeSocialLinks(setting.socialLinks),
     netdiskDailyScan: setting.netdiskDailyScan,
     createdAt: setting.createdAt.toISOString(),
     updatedAt: setting.updatedAt.toISOString(),
@@ -54,8 +69,12 @@ export class SettingsService {
   }
 
   async update(input: UpdateSiteSettingInput): Promise<SiteSetting> {
-    // 先确保单例存在
-    await this.get();
+    // 先确保单例存在，同时拿到旧 socialLinks 以便清理被替换/删除的二维码
+    const current = await this.get();
+    const nextSocialLinks =
+      input.socialLinks !== undefined
+        ? normalizeSocialLinks(input.socialLinks)
+        : undefined;
 
     const setting = await this.prisma.siteSetting
       .update({
@@ -75,8 +94,8 @@ export class SettingsService {
           ...(input.wechatQrKey !== undefined
             ? { wechatQrKey: input.wechatQrKey }
             : {}),
-          ...(input.socialLinks !== undefined
-            ? { socialLinks: input.socialLinks }
+          ...(nextSocialLinks !== undefined
+            ? { socialLinks: nextSocialLinks }
             : {}),
           ...(input.netdiskDailyScan !== undefined
             ? { netdiskDailyScan: input.netdiskDailyScan }
@@ -86,6 +105,21 @@ export class SettingsService {
       .catch(() => {
         throw new NotFoundException("站点设置不存在");
       });
+
+    if (nextSocialLinks !== undefined) {
+      const nextKeys = new Set(
+        nextSocialLinks
+          .map((link) => link.qrKey)
+          .filter((key): key is string => key !== null),
+      );
+      const staleKeys = current.socialLinks
+        .map((link) => link.qrKey)
+        .filter((key): key is string => key !== null && !nextKeys.has(key));
+      if (staleKeys.length > 0) {
+        // best effort：已替换/删除行的旧二维码清理失败不影响保存
+        await this.storage.deleteMany(staleKeys).catch(() => undefined);
+      }
+    }
     return toSiteSetting(setting);
   }
 
@@ -104,7 +138,23 @@ export class SettingsService {
     return updated;
   }
 
-  /** 公开站点设置：微信二维码转为完整 URL，内部字段不暴露。 */
+  /**
+   * 上传社交平台二维码（JIANGLIUER-558）：只写 storage 并返回 key，
+   * 由前端写入对应行表单，保存 socialLinks 时随设置一起持久化。
+   */
+  async uploadSocialQr(
+    file: Express.Multer.File,
+  ): Promise<SocialQrUploadResult> {
+    const ext = SOCIAL_QR_MIME_EXT[file.mimetype];
+    if (!ext) {
+      throw new BadRequestException("缺少文件字段 file 或类型不支持");
+    }
+    const key = `settings/social-qr-${randomBytes(6).toString("hex")}.${ext}`;
+    await this.storage.put(key, file.buffer);
+    return { qrKey: key };
+  }
+
+  /** 公开站点设置：微信二维码/平台二维码转为完整 URL，平台链接按模板生成。 */
   async getPublic(): Promise<PublicSiteSetting> {
     const setting = await this.get();
     return {
@@ -115,10 +165,21 @@ export class SettingsService {
       wechatQrUrl: setting.wechatQrKey
         ? this.storage.publicUrl(setting.wechatQrKey)
         : null,
-      socialLinks: setting.socialLinks.map(({ label, url }) => ({
-        label,
-        url,
-      })),
+      socialLinks: setting.socialLinks.map((link) => {
+        const generatedUrl = buildSocialProfileUrl(
+          link.platform,
+          link.username,
+        );
+        const legacyUrl =
+          link.platform === "other" && link.legacyUrl ? link.legacyUrl : null;
+        return {
+          platform: link.platform,
+          label: socialPlatformLabel(link.platform),
+          username: link.username,
+          url: generatedUrl ?? legacyUrl,
+          qrUrl: link.qrKey ? this.storage.publicUrl(link.qrKey) : null,
+        };
+      }),
     };
   }
 }

@@ -8,7 +8,11 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import type { SiteSetting, UpdateSiteSettingInput } from "@photo/shared";
+import type {
+  SiteSetting,
+  SocialQrUploadResult,
+  UpdateSiteSettingInput,
+} from "@photo/shared";
 import { updateSiteSettingInputSchema } from "@photo/shared";
 import { SuperAdmin } from "../auth/current-user.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
@@ -44,5 +48,20 @@ export class SettingsController {
       throw new BadRequestException("缺少文件字段 file 或类型不支持");
     }
     return this.settingsService.updateQr(file);
+  }
+
+  /**
+   * 上传社交平台二维码（JIANGLIUER-558，multipart，字段 file；PNG/JPEG/WebP）。
+   * 只返回 storage key，保存 socialLinks 时持久化到对应行。
+   */
+  @Put("social-qr")
+  @UseInterceptors(FileInterceptor("file"))
+  uploadSocialQr(
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<SocialQrUploadResult> {
+    if (!file || !QR_MIME.has(file.mimetype)) {
+      throw new BadRequestException("缺少文件字段 file 或类型不支持");
+    }
+    return this.settingsService.uploadSocialQr(file);
   }
 }
