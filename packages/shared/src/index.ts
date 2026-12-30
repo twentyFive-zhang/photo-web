@@ -26,6 +26,7 @@ export type {
   DeleteUserInput,
   Invite,
   InviteStatus,
+  InviteTenant,
   LoginInput,
   RegisterInput,
   ResetPasswordInput,
@@ -48,6 +49,7 @@ export {
   INVITE_TTL_DAYS,
   inviteSchema,
   inviteStatusSchema,
+  inviteTenantSchema,
   LOGIN_RATE_LIMIT,
   LOGIN_RATE_TTL_MS,
   loginInputSchema,
@@ -205,6 +207,7 @@ export type {
   PublicPhoto,
   PublicRendition,
   PublicSiteSetting,
+  PublicSocialLink,
 } from "./public.js";
 export {
   publicAlbumSchema,
@@ -213,15 +216,34 @@ export {
   publicPhotoSchema,
   publicRenditionSchema,
   publicSiteSettingSchema,
+  publicSocialLinkSchema,
 } from "./public.js";
 export type {
+  DeleteSocialQrInput,
   SiteSetting,
   SocialLink,
+  SocialPlatformDef,
+  SocialPlatformKey,
+  SocialQrUploadResult,
   UpdateSiteSettingInput,
 } from "./settings.js";
 export {
+  buildSocialProfileUrl,
+  deleteSocialQrInputSchema,
+  getSocialPlatform,
+  isSocialPlatformKey,
+  normalizeSocialLink,
+  normalizeSocialLinks,
+  normalizeSocialUsername,
+  SOCIAL_PLATFORM_KEYS,
+  SOCIAL_PLATFORMS,
+  SOCIAL_QR_KEY_REGEX,
+  SOCIAL_USERNAME_MAX_LENGTH,
   siteSettingSchema,
   socialLinkSchema,
+  socialPlatformLabel,
+  socialPlatformSchema,
+  socialQrUploadResultSchema,
   updateSiteSettingInputSchema,
 } from "./settings.js";
 export type { Tag } from "./tag.js";

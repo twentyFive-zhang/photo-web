@@ -1,5 +1,14 @@
-import { mkdir, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import type { Dirent } from "node:fs";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rmdir,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { Injectable } from "@nestjs/common";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ConfigService } from "@nestjs/config";
@@ -69,5 +78,37 @@ export class StorageService {
 
   publicUrl(key: string): string {
     return `${this.baseUrl}/${key}`;
+  }
+
+  /**
+   * 列出指定 key 前缀（同一目录 + 文件名前缀）的文件及其最后修改时间，
+   * 用于清理未保存引用的孤儿对象；目录不存在返回空数组。
+   */
+  async list(
+    prefix: string,
+  ): Promise<Array<{ key: string; lastModified: Date }>> {
+    const dirRel = dirname(prefix);
+    const namePrefix = basename(prefix);
+    const dir = join(this.root, dirRel);
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return [];
+      }
+      throw error;
+    }
+    const results: Array<{ key: string; lastModified: Date }> = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.startsWith(namePrefix)) continue;
+      const info = await stat(join(dir, entry.name));
+      const key =
+        dirRel === "."
+          ? entry.name
+          : `${dirRel.replaceAll("\\", "/")}/${entry.name}`;
+      results.push({ key, lastModified: info.mtime });
+    }
+    return results;
   }
 }

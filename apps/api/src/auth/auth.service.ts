@@ -207,12 +207,13 @@ export class AuthService implements OnApplicationBootstrap {
 
   /**
    * 邀请码注册（两步第二步）：创建独立租户 + 账号（tenant name = username），
-   * 一次性消费邀请码，自动登录（返回新 sessionId）。
+   * 在事务内新增一条邀请码兑换记录（一码多人：同一邀请码可被多个新用户使用），
+   * 自动登录（返回新 sessionId）。
    */
   async register(
     input: RegisterInput,
   ): Promise<{ user: AuthUser; sessionId: string }> {
-    // 先做一次前置校验给出具体原因（无效/过期/已用/已撤销）
+    // 先做一次前置校验给出具体原因（无效/过期/已撤销）
     await this.invites.assertUsable(input.code);
     const code = normalizeInviteCode(input.code);
     const username = input.username;
@@ -236,7 +237,6 @@ export class AuthService implements OnApplicationBootstrap {
             select: {
               id: true,
               expiresAt: true,
-              usedAt: true,
               revokedAt: true,
             },
           });
@@ -256,19 +256,17 @@ export class AuthService implements OnApplicationBootstrap {
             },
             include: { tenant: { select: { name: true, nickname: true } } },
           });
-          // 条件消费：并发注册同一邀请码只有一个成功
-          const claimed = await tx.inviteCode.updateMany({
-            where: {
-              id: invite.id,
-              usedAt: null,
-              revokedAt: null,
-              expiresAt: { gt: now },
+          // 一码多人：每次注册在事务内新增一条兑换记录。唯一约束
+          // (inviteId, userId)/(inviteId, tenantId) 防重复；并发同名注册由
+          // tenant.name / user.username 唯一约束拒绝（P2002 → 409）。
+          await tx.inviteRedemption.create({
+            data: {
+              inviteId: invite.id,
+              userId: user.id,
+              tenantId: tenant.id,
+              usedAt: now,
             },
-            data: { usedAt: now, usedById: user.id },
           });
-          if (claimed.count !== 1) {
-            throw new BadRequestException("邀请码已失效");
-          }
           return user;
         },
         { timeout: 15000 },

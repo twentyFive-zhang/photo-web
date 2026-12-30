@@ -12,6 +12,7 @@ import {
   batchRebuildDepthResultSchema,
   createAlbumInputSchema,
   createBaiduImportInputSchema,
+  deleteSocialQrInputSchema,
   featuredItemSchema,
   importJobSchema,
   netdiskManagedFilesSchema,
@@ -30,6 +31,7 @@ import {
   setFeaturedInputSchema,
   setPhotoTagsInputSchema,
   siteSettingSchema,
+  socialQrUploadResultSchema,
   tagSchema,
   updateAlbumInputSchema,
   updatePhotoInputSchema,
@@ -409,6 +411,34 @@ export function buildOpenApiDocument(): OpenApiDocument {
     tags: ["settings"],
     request: { body: { content: json(updateSiteSettingInputSchema) } },
     responses: ok(siteSetting, "已更新"),
+  });
+  registry.registerPath({
+    method: "put",
+    path: "/api/admin/settings/social-qr",
+    summary:
+      "上传社交平台二维码（multipart，字段 file；PNG/JPEG/WebP）；返回 qrKey 写入对应行并随设置保存",
+    tags: ["settings"],
+    request: {
+      body: {
+        content: {
+          "multipart/form-data": {
+            schema: z.object({ file: z.string() }),
+          },
+        },
+      },
+    },
+    responses: ok(socialQrUploadResultSchema, "已上传，返回 qrKey"),
+  });
+  registry.registerPath({
+    method: "delete",
+    path: "/api/admin/settings/social-qr",
+    summary:
+      "清理未保存引用的平台二维码对象（孤儿清理；已被已保存 socialLinks 引用的 key 不删）",
+    tags: ["settings"],
+    request: { body: { content: json(deleteSocialQrInputSchema) } },
+    responses: {
+      204: { description: "已清理（或 key 已被保存引用，未删除）" },
+    },
   });
 
   // ---------- baidu / import（M5 网盘导入） ----------

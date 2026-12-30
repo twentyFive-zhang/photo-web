@@ -20,7 +20,7 @@ export const MIN_PASSWORD_LENGTH = 6;
 export const LOGIN_RATE_LIMIT = 5;
 export const LOGIN_RATE_TTL_MS = 60_000;
 
-/** 邀请码：8 位大写字母数字、一次性、7 天过期、每人同时最多 10 张未使用。 */
+/** 邀请码：8 位大写字母数字、一码多人（同一张码可被多个新用户注册使用）、7 天过期、可撤销；每人同时最多 10 张可用（未撤销且未过期）。 */
 export const INVITE_CODE_LENGTH = 8;
 export const INVITE_TTL_DAYS = 7;
 export const INVITE_MAX_ACTIVE_PER_USER = 10;
@@ -151,7 +151,10 @@ export const changePasswordInputSchema = z.object({
 });
 export type ChangePasswordInput = z.infer<typeof changePasswordInputSchema>;
 
-/** 邀请码状态：未使用 / 已使用 / 已过期 / 已撤销。 */
+/**
+ * 邀请码状态：未使用 / 已使用（已有 ≥1 条兑换记录，但仍可继续使用）/
+ * 已过期 / 已撤销。优先级：REVOKED > EXPIRED > USED > UNUSED。
+ */
 export const inviteStatusSchema = z.enum([
   "UNUSED",
   "USED",
@@ -159,6 +162,17 @@ export const inviteStatusSchema = z.enum([
   "REVOKED",
 ]);
 export type InviteStatus = z.infer<typeof inviteStatusSchema>;
+
+/** 邀请码已对应的租户（每次成功注册生成一条兑换记录）。 */
+export const inviteTenantSchema = z.object({
+  /** 租户名（= 注册用户名）。 */
+  name: z.string(),
+  /** 租户昵称（可为 null；未设置时只展示租户名）。 */
+  nickname: z.string().nullable(),
+  /** 兑换时间（ISO 字符串）。 */
+  usedAt: z.string(),
+});
+export type InviteTenant = z.infer<typeof inviteTenantSchema>;
 
 export const inviteSchema = z.object({
   id: z.string(),
@@ -168,11 +182,9 @@ export const inviteSchema = z.object({
   createdByUsername: z.string(),
   /** 创建人昵称（可为 null；展示名 = nickname || username）。 */
   createdByNickname: z.string().nullable(),
-  usedByUsername: z.string().nullable(),
-  /** 使用人昵称（可为 null；未使用时同为 null）。 */
-  usedByNickname: z.string().nullable(),
+  /** 已对应租户列表（按兑换时间升序；0 条 = 未使用）。 */
+  tenants: z.array(inviteTenantSchema),
   expiresAt: z.string(),
-  usedAt: z.string().nullable(),
   revokedAt: z.string().nullable(),
   createdAt: z.string(),
 });

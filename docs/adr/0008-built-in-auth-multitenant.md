@@ -18,7 +18,7 @@
 - **目的**：租户希望用中文名展示，但用户名继续作为稳定 ASCII 标识（登录、网盘目录、删除确认、唯一占位）不变；因此新增租户级展示字段而非放开用户名。
 - **数据模型**：`Tenant.nickname String?`（可空；迁移 `20261229040000_adr0008_tenant_nickname`）；存量租户为 `NULL`。不要求唯一，不改变租户名/用户名规则。
 - **规范化与校验**（`@photo/shared` 的 `nicknameSchema`，注册与修改共用）：可选；NFC + trim；空串/全空白 = 清除（入库 `NULL`）；1–20 个 Unicode 码点（`[...v].length`，中文/单码点 emoji 各算 1）；拒绝 `\p{C}`（控制、零宽/格式、代理、私用、未分配）、双向控制字符（U+061C、U+202A–202E、U+2066–2069，含 ZWJ 组合 emoji）及常见不可见填充/空白符号（U+115F、U+1160、U+2800、U+3164、U+FFA0），并要求至少含一个可见基础字符（纯组合符号如 U+0301/U+FE0F 拒绝）；拒绝与保留名 `admin` 忽略大小写/全半角兼容形式（NFKC + lower）相同；其余可见字符（中英文、数字、空格、标点、单码点 emoji）允许；允许与其他用户名相同。同形异码（如西里尔字母 `а`）不做 confusable 折叠，属已知残余风险。
-- **展示回落**：所有展示统一 `nickname || username`（`displayNameOf`）。接口返回原始字段：`AuthUser.nickname`（登录/注册/me 等）、`UserSummary.nickname`、`Album.ownerNickname` / `Photo.ownerNickname`（`ownerUsername` 保留）、`Invite.createdByNickname` / `usedByNickname`。
+- **展示回落**：所有展示统一 `nickname || username`（`displayNameOf`）。接口返回原始字段：`AuthUser.nickname`（登录/注册/me 等）、`UserSummary.nickname`、`Album.ownerNickname` / `Photo.ownerNickname`（`ownerUsername` 保留）、`Invite.createdByNickname` / `Invite.tenants[].nickname`。
 - **公开站作者**：`author = 昵称优先、回落用户名`；主租户 `admin` 仍恒为 `null`（即便设置了昵称也不显示）。
 - **注册**：邀请码注册第二步新增可选「昵称」输入（maxLength 20，留空显示用户名）。
 - **修改**：新增 `PATCH /api/admin/auth/profile`（body `{ nickname }`，返回 `AuthUser`；仅本人、非超管专属、首次改密前被守卫 403）；后台新增 `/profile`「个人资料」页（只读用户名 + 昵称输入，空保存 = 清除），顶栏当前显示名改为跳「个人资料」的链接；「修改密码」页独立保留。超管用户管理页仍以用户名识别账号并附加显示昵称。
@@ -33,14 +33,15 @@
 
 ### 邀请码
 
-- 任意已登录用户（含超管）可生成；每人同时最多 10 张未使用；8 位大写字母数字随机。
-- **一次性**、**7 天过期**、可撤销；列表显示状态（未使用/已使用/已过期/已撤销）+ 使用人 + 过期时间。
+- 任意已登录用户（含超管）可生成；每人同时最多 10 张可用（未撤销且未过期）；8 位大写字母数字随机。
+- **一码多人**（2026-12-30 修订，JIANGLIUER-557）：同一张邀请码在未撤销且未过期期间可被任意多个新用户注册使用，每次注册在事务内新增一条 `InviteRedemption` 兑换记录（inviteId、userId、tenantId、usedAt；唯一约束 `(inviteId, userId)` / `(inviteId, tenantId)`）；不再用单个 `usedById/usedAt` 表达使用状态（存量已回填为兑换记录后移除）。
+- **7 天过期**、可撤销（未撤销的均可撤销，含已有人使用过的；撤销后不能再被新用户使用，已注册租户不受影响）；状态优先级 `REVOKED` > `EXPIRED` > `USED`（已有 ≥1 条兑换记录，仍可继续使用）> `UNUSED`；列表显示状态 + 「已对应租户」（租户名 + 昵称，按兑换时间排序）+ 过期时间。
 - 仅作注册准入，不绑定邀请人租户；普通用户只看/撤销自己的，超管可看/撤销全部。
 
 ### 登录 / 注册流程
 
 - 未登录访问任意后台路由 → `/admin/login`；登录页含「账号密码登录」与「邀请码注册」。
-- 注册两步：输入邀请码 → 后端校验（无效/过期/已用/已撤销报错）→ 输入用户名、昵称（可选）+密码 → 创建独立租户 + 账号 → **自动登录**进自己后台。
+- 注册两步：输入邀请码 → 后端校验（无效/过期/已撤销报错；已有人使用不阻断）→ 输入用户名、昵称（可选）+密码 → 创建独立租户 + 账号 + 兑换记录 → **自动登录**进自己后台。
 - 登录成功且 `mustChangePassword` → 强跳改密页；否则进后台。
 
 ### 权限与菜单
