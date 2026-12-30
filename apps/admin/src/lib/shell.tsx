@@ -26,6 +26,15 @@ import { useAuth } from "./auth";
 import { useDifyChatWidget } from "./use-dify-chat-widget";
 
 /**
+ * header 导航链接共用样式：未选中统一 neutral-400、仅 hover 变白；
+ * 选中态由 TanStack Router `<Link>` 写入的 `data-status="active"` 驱动
+ * （同时自动带 `aria-current="page"`），路径前缀匹配沿用 `<Link>` 默认语义
+ * （如 `/albums/<albumId>` 时「专辑」保持选中）。padding 对所有 tab 恒定，切换不抖动。
+ */
+const NAV_LINK_CLASS =
+  "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-400 transition-colors hover:text-white data-[status=active]:bg-neutral-800 data-[status=active]:text-neutral-100 data-[status=active]:hover:text-neutral-100";
+
+/**
  * 后台页骨架：顶部导航（按角色显示，ADR 0008）。
  * 超管：专辑 / 照片库 / 精选 / 网盘 / 用户管理 / 站点设置 / 邀请码 / 修改密码；
  * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前显示名（昵称优先，点击进「个人资料」）+ 退出。
@@ -56,64 +65,40 @@ export function AdminShell({ children }: { children: ReactNode }) {
     <div className="flex min-h-dvh flex-col">
       <header className="shrink-0 border-b border-neutral-800">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8 sm:py-4">
-          <nav className="flex flex-wrap gap-4 sm:gap-6">
-            <Link
-              className="flex items-center gap-1.5 text-sm text-neutral-300 hover:text-white"
-              to="/albums"
-            >
+          <nav className="-mx-2.5 flex flex-wrap items-center gap-0.5 sm:gap-1">
+            <Link className={NAV_LINK_CLASS} to="/albums">
               <FolderOpen size={15} />
               专辑
             </Link>
             {isSuperAdmin && (
               <>
-                <Link
-                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-                  to="/photos"
-                >
+                <Link className={NAV_LINK_CLASS} to="/photos">
                   <Images size={15} />
                   照片库
                 </Link>
-                <Link
-                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-                  to="/featured"
-                >
+                <Link className={NAV_LINK_CLASS} to="/featured">
                   <Star size={15} />
                   精选
                 </Link>
-                <Link
-                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-                  to="/netdisk"
-                >
+                <Link className={NAV_LINK_CLASS} to="/netdisk">
                   <Cloud size={15} />
                   网盘
                 </Link>
-                <Link
-                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-                  to="/users"
-                >
+                <Link className={NAV_LINK_CLASS} to="/users">
                   <Users size={15} />
                   用户管理
                 </Link>
-                <Link
-                  className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-                  to="/settings"
-                >
+                <Link className={NAV_LINK_CLASS} to="/settings">
                   <Settings size={15} />
                   站点设置
                 </Link>
               </>
             )}
-            <Link
-              className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-              to="/invites"
-            >
+            <Link className={NAV_LINK_CLASS} to="/invites">
               <Ticket size={15} />
               邀请码
             </Link>
-            <Link
-              className="flex items-center gap-1.5 text-sm text-neutral-400 hover:text-white"
-              to="/change-password"
-            >
+            <Link className={NAV_LINK_CLASS} to="/change-password">
               <KeyRound size={15} />
               修改密码
             </Link>
@@ -122,7 +107,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
             {user && (
               <>
                 <Link
-                  className="flex items-center gap-1.5 text-neutral-300 hover:text-white"
+                  className={NAV_LINK_CLASS}
                   title={`个人资料（账号 ${user.username}）`}
                   to="/profile"
                 >
