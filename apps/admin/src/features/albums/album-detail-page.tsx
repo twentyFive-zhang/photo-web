@@ -75,10 +75,13 @@ const photoEditSchema = z.object({
 });
 type PhotoEditValues = z.infer<typeof photoEditSchema>;
 
-const renameAlbumSchema = z.object({
+const editAlbumSchema = z.object({
   title: z.string().trim().min(1, "标题不能为空").max(200, "标题最长 200 字"),
+  description: z.string().max(2000, "描述最长 2000 字"),
 });
-type RenameAlbumValues = z.infer<typeof renameAlbumSchema>;
+type EditAlbumValues = z.infer<typeof editAlbumSchema>;
+/** PATCH /admin/albums/:id 的标题/描述载荷；描述留空归一化为 null 清空。 */
+type EditAlbumInput = { title: string; description: string | null };
 
 function thumbUrl(photo: AlbumPhotoRow): string | null {
   const thumb = photo.renditions.find((r) => r.variant === "THUMB");
@@ -106,7 +109,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const [editing, setEditing] = useState<AlbumPhotoRow | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
-  const [renameOpen, setRenameOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [viewing, setViewing] = useState<number | null>(null);
   const [parallax, setParallax] = useState<{
     photoId: string;
@@ -260,17 +263,17 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     onError: fail,
   });
 
-  /** 重命名专辑：纯站内更新，成功后立即更新标题并失效相关查询。 */
-  const renameMutation = useMutation({
-    mutationFn: (title: string) =>
+  /** 编辑专辑标题/描述：纯站内更新，成功后立即更新缓存并失效相关查询。 */
+  const editAlbumMutation = useMutation({
+    mutationFn: (input: EditAlbumInput) =>
       apiFetch<Album>(`/admin/albums/${albumId}`, {
         method: "PATCH",
-        body: JSON.stringify({ title }),
+        body: JSON.stringify(input),
       }),
     onSuccess: (updated) => {
       queryClient.setQueryData(["album", albumId], updated);
-      toast.success("专辑已重命名");
-      setRenameOpen(false);
+      toast.success("专辑已保存");
+      setEditOpen(false);
       invalidate();
     },
     onError: fail,
@@ -467,6 +470,11 @@ function AlbumDetail({ albumId }: { albumId: string }) {
             ← 全部专辑
           </Link>
           <h1 className="text-2xl font-medium">{album?.title ?? "加载中…"}</h1>
+          {album?.description && (
+            <p className="max-w-2xl whitespace-pre-wrap break-words text-sm text-neutral-400">
+              {album.description}
+            </p>
+          )}
           {album && (
             <p className="text-sm text-neutral-500">
               {album.visibility === "PUBLIC" ? "公开" : "仅链接"} ·{" "}
@@ -487,12 +495,12 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         {album && (
           <div className="flex shrink-0 items-center gap-2">
             <Button
-              onClick={() => setRenameOpen(true)}
+              onClick={() => setEditOpen(true)}
               type="button"
               variant="outline"
             >
               <Pencil size={15} />
-              重命名
+              编辑
             </Button>
             <Button
               onClick={() => setShowQr(true)}
@@ -700,13 +708,14 @@ function AlbumDetail({ albumId }: { albumId: string }) {
         />
       )}
 
-      {album && renameOpen && (
-        <RenameAlbumDialog
+      {album && editOpen && (
+        <EditAlbumDialog
+          initialDescription={album.description}
           initialTitle={album.title}
           key={album.id}
-          onClose={() => setRenameOpen(false)}
-          onRename={(title) => renameMutation.mutate(title)}
-          pending={renameMutation.isPending}
+          onClose={() => setEditOpen(false)}
+          onSave={(input) => editAlbumMutation.mutate(input)}
+          pending={editAlbumMutation.isPending}
         />
       )}
 
@@ -1018,20 +1027,25 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   );
 }
 
-function RenameAlbumDialog({
+function EditAlbumDialog({
   initialTitle,
+  initialDescription,
   onClose,
-  onRename,
+  onSave,
   pending,
 }: {
   initialTitle: string;
+  initialDescription: string | null;
   onClose: () => void;
-  onRename: (title: string) => void;
+  onSave: (input: EditAlbumInput) => void;
   pending: boolean;
 }) {
-  const form = useForm<RenameAlbumValues>({
-    resolver: zodResolver(renameAlbumSchema),
-    defaultValues: { title: initialTitle },
+  const form = useForm<EditAlbumValues>({
+    resolver: zodResolver(editAlbumSchema),
+    defaultValues: {
+      title: initialTitle,
+      description: initialDescription ?? "",
+    },
   });
 
   return (
@@ -1048,13 +1062,16 @@ function RenameAlbumDialog({
         }}
       >
         <DialogHeader>
-          <DialogTitle>重命名专辑</DialogTitle>
+          <DialogTitle>编辑专辑</DialogTitle>
         </DialogHeader>
         <Form {...form}>
           <form
             className="space-y-4"
             onSubmit={form.handleSubmit((values) => {
-              onRename(values.title.trim());
+              onSave({
+                title: values.title.trim(),
+                description: values.description.trim() || null,
+              });
             })}
           >
             <FormField
@@ -1065,6 +1082,24 @@ function RenameAlbumDialog({
                   <FormLabel>专辑标题</FormLabel>
                   <FormControl>
                     <Input maxLength={200} {...field} />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name="description"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>专辑描述</FormLabel>
+                  <FormControl>
+                    <Textarea
+                      maxLength={2000}
+                      placeholder="可选，最多 2000 字；留空则清除描述"
+                      rows={4}
+                      {...field}
+                    />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
