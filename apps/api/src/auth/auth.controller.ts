@@ -1,27 +1,37 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Patch,
   Post,
+  Put,
   Res,
+  UploadedFile,
+  UseInterceptors,
 } from "@nestjs/common";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ConfigService } from "@nestjs/config";
+import { FileInterceptor } from "@nestjs/platform-express";
 import { Throttle } from "@nestjs/throttler";
 import type {
   AuthUser,
   ChangePasswordInput,
+  DeleteTenantSocialQrInput,
   LoginInput,
   RegisterInput,
+  SocialQrUploadResult,
+  TenantProfile,
   UpdateProfileInput,
   VerifyInviteInput,
   VerifyInviteResult,
 } from "@photo/shared";
 import {
   changePasswordInputSchema,
+  deleteTenantSocialQrInputSchema,
   LOGIN_RATE_LIMIT,
   LOGIN_RATE_TTL_MS,
   loginInputSchema,
@@ -45,6 +55,8 @@ import {
 import { InviteService } from "./invite.service.js";
 
 const SESSION_COOKIE_MAX_AGE_MS = SESSION_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+const QR_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 @Controller("admin/auth")
 export class AuthController {
@@ -128,14 +140,50 @@ export class AuthController {
     };
   }
 
-  /** 修改本人昵称（空串 = 清除）；仅本人可改，首次改密前由守卫拦截 403。 */
+  /** 本人资料 + 本人租户社交平台（JIANGLIUER-562）；首次改密前由守卫拦截 403。 */
+  @Get("profile")
+  getProfile(@CurrentUser() user: RequestUser): Promise<TenantProfile> {
+    return this.authService.getProfile(user);
+  }
+
+  /** 修改本人资料：昵称（空串 = 清除）与/或社交平台；仅本人可改，首次改密前由守卫拦截 403。 */
   @Patch("profile")
   updateProfile(
     @CurrentUser() user: RequestUser,
     @Body(new ZodValidationPipe(updateProfileInputSchema))
     body: UpdateProfileInput,
-  ): Promise<AuthUser> {
+  ): Promise<TenantProfile> {
     return this.authService.updateProfile(user, body);
+  }
+
+  /**
+   * 上传本人租户社交平台二维码（multipart，字段 file；PNG/JPEG/WebP）；
+   * key 带租户前缀，只返回 qrKey，保存 profile.socialLinks 时持久化。
+   */
+  @Put("profile/social-qr")
+  @UseInterceptors(FileInterceptor("file"))
+  uploadSocialQr(
+    @CurrentUser() user: RequestUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ): Promise<SocialQrUploadResult> {
+    if (!file || !QR_MIME.has(file.mimetype)) {
+      throw new BadRequestException("缺少文件字段 file 或类型不支持");
+    }
+    return this.authService.uploadSocialQr(user, file);
+  }
+
+  /**
+   * 清理未保存引用的本人租户平台二维码对象（孤儿清理）；仅允许本租户前缀 key，
+   * 已被已保存 socialLinks 引用的 key 不删除。
+   */
+  @Delete("profile/social-qr")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteSocialQr(
+    @CurrentUser() user: RequestUser,
+    @Body(new ZodValidationPipe(deleteTenantSocialQrInputSchema))
+    body: DeleteTenantSocialQrInput,
+  ): Promise<void> {
+    await this.authService.deleteSocialQr(user, body.qrKey);
   }
 
   /** 修改密码（需旧密码）；改密后踢该账号其他 session，当前保留。 */

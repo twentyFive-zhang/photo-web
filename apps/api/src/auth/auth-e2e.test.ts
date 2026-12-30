@@ -31,6 +31,7 @@ interface FakeTenant {
   id: string;
   name: string;
   nickname: string | null;
+  socialLinks: unknown;
   deletedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -118,6 +119,7 @@ class InMemoryPrisma {
       id: this.nextId("tenant"),
       name,
       nickname: opts.nickname ?? null,
+      socialLinks: null,
       deletedAt: opts.deletedAt ?? null,
       createdAt: now,
       updatedAt: now,
@@ -166,6 +168,7 @@ class InMemoryPrisma {
       tenant: {
         name: tenant?.name ?? "",
         nickname: tenant?.nickname ?? null,
+        socialLinks: tenant?.socialLinks ?? null,
         deletedAt: tenant?.deletedAt ?? null,
       },
     };
@@ -520,6 +523,17 @@ class MemorySessionService {
 
 class MemoryStorage {
   deletedKeys: string[] = [];
+  puts: Array<{ key: string; data: Buffer }> = [];
+  files: Array<{ key: string; lastModified: Date }> = [];
+  async put(key: string, data: Buffer) {
+    this.puts.push({ key, data });
+  }
+  async list() {
+    return this.files;
+  }
+  publicUrl(key: string) {
+    return `/media/${key}`;
+  }
   async deleteMany(keys: string[]) {
     this.deletedKeys.push(...keys);
   }
@@ -572,8 +586,16 @@ async function createApp(
       cookie?: string | null;
     } = {},
   ): Promise<TestResponse> {
+    const rawBody = options.body;
+    const isFormData = rawBody instanceof FormData;
+    let body: BodyInit | undefined;
+    if (isFormData) {
+      body = rawBody;
+    } else if (rawBody !== undefined) {
+      body = JSON.stringify(rawBody);
+    }
     const headers: Record<string, string> = {};
-    if (options.body !== undefined) {
+    if (rawBody !== undefined && !isFormData) {
       headers["content-type"] = "application/json";
     }
     if (options.cookie) {
@@ -582,8 +604,7 @@ async function createApp(
     const res = await fetch(`${base}${path}`, {
       method: options.method ?? "GET",
       headers,
-      body:
-        options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body,
     });
     const text = await res.text();
     let data: unknown = null;
@@ -2080,6 +2101,414 @@ describe("用户/租户管理与超管专属权限", () => {
     });
     expect(selfDelete.status).toBe(400);
 
+    await app.close();
+  });
+});
+
+describe("个人资料社交平台（JIANGLIUER-562）", () => {
+  type CallFn = Awaited<ReturnType<typeof createApp>>["call"];
+
+  async function setup() {
+    const fake = new InMemoryPrisma();
+    const adminTenant = fake.seedTenant("admin");
+    await fake.seedUser({
+      username: "admin",
+      password: "admin-pass",
+      role: "super_admin",
+      tenantId: adminTenant.id,
+    });
+    const aliceTenant = fake.seedTenant("alice");
+    const alice = await fake.seedUser({
+      username: "alice",
+      password: "alice-pass",
+      role: "user",
+      tenantId: aliceTenant.id,
+    });
+    const bobTenant = fake.seedTenant("bob");
+    await fake.seedUser({
+      username: "bob",
+      password: "bob-pass",
+      role: "user",
+      tenantId: bobTenant.id,
+    });
+    const env = await createApp(fake);
+    const adminLogin = await env.call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "admin", password: "admin-pass" },
+    });
+    const aliceLogin = await env.call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "alice", password: "alice-pass" },
+    });
+    const bobLogin = await env.call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "bob", password: "bob-pass" },
+    });
+    return {
+      ...env,
+      alice,
+      aliceTenant,
+      bobTenant,
+      adminTenant,
+      adminCookie: adminLogin.cookie,
+      aliceCookie: aliceLogin.cookie,
+      bobCookie: bobLogin.cookie,
+    };
+  }
+
+  async function uploadQr(
+    call: CallFn,
+    cookie: string | null,
+    mimetype = "image/png",
+  ): Promise<string> {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([new Uint8Array([1, 2, 3])], { type: mimetype }),
+      "qr.png",
+    );
+    const res = await call("/admin/auth/profile/social-qr", {
+      method: "PUT",
+      cookie,
+      body: form,
+    });
+    expect(res.status).toBe(200);
+    return (res.data as { qrKey: string }).qrKey;
+  }
+
+  test("普通租户与主租户均可读写本人社交平台；规范化；刷新后仍在；互不影响", async () => {
+    const {
+      app,
+      call,
+      aliceCookie,
+      adminCookie,
+      bobCookie,
+      aliceTenant,
+      adminTenant,
+      fake,
+    } = await setup();
+
+    // 未登录 401
+    expect((await call("/admin/auth/profile")).status).toBe(401);
+
+    // 初始为空
+    const initial = await call("/admin/auth/profile", {
+      cookie: aliceCookie,
+    });
+    expect(initial.status).toBe(200);
+    expect((initial.data as { socialLinks: unknown }).socialLinks).toEqual([]);
+
+    // 普通租户保存（trim 用户名 + 规范化）
+    const saved = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {
+        socialLinks: [
+          { platform: "github", username: "  octocat ", qrKey: null },
+          { platform: "wechat", username: "wx_alice", qrKey: null },
+        ],
+      },
+    });
+    expect(saved.status).toBe(200);
+    const savedProfile = saved.data as {
+      nickname: string | null;
+      socialLinks: Array<Record<string, unknown>>;
+    };
+    expect(savedProfile.nickname).toBeNull();
+    expect(savedProfile.socialLinks).toEqual([
+      { platform: "github", username: "octocat", qrKey: null },
+      { platform: "wechat", username: "wx_alice", qrKey: null },
+    ]);
+    expect(
+      fake.tenants.find((t) => t.id === aliceTenant.id)?.socialLinks,
+    ).toEqual(savedProfile.socialLinks);
+
+    // 刷新（GET profile）仍在
+    const fetched = await call("/admin/auth/profile", {
+      cookie: aliceCookie,
+    });
+    expect((fetched.data as { socialLinks: unknown }).socialLinks).toEqual(
+      savedProfile.socialLinks,
+    );
+
+    // 只改昵称不清空社交平台
+    const renamed = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: { nickname: "爱丽丝" },
+    });
+    expect(renamed.status).toBe(200);
+    expect((renamed.data as { nickname: string }).nickname).toBe("爱丽丝");
+    expect((renamed.data as { socialLinks: unknown }).socialLinks).toEqual(
+      savedProfile.socialLinks,
+    );
+
+    // 主租户改的是自己的租户
+    const adminProfile = await call("/admin/auth/profile", {
+      cookie: adminCookie,
+    });
+    expect((adminProfile.data as { socialLinks: unknown }).socialLinks).toEqual(
+      [],
+    );
+    const adminSaved = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: adminCookie,
+      body: {
+        socialLinks: [{ platform: "other", username: "主站站长", qrKey: null }],
+      },
+    });
+    expect(adminSaved.status).toBe(200);
+    expect(
+      fake.tenants.find((t) => t.id === adminTenant.id)?.socialLinks,
+    ).toEqual([{ platform: "other", username: "主站站长", qrKey: null }]);
+
+    // bob 租户不受影响且不可见；alice 不受影响
+    const bobProfile = await call("/admin/auth/profile", {
+      cookie: bobCookie,
+    });
+    expect((bobProfile.data as { socialLinks: unknown }).socialLinks).toEqual(
+      [],
+    );
+    const aliceAgain = await call("/admin/auth/profile", {
+      cookie: aliceCookie,
+    });
+    expect((aliceAgain.data as { socialLinks: unknown }).socialLinks).toEqual(
+      savedProfile.socialLinks,
+    );
+
+    // 最多 20 条 & 空 body 400
+    const tooMany = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {
+        socialLinks: Array.from({ length: 21 }, () => ({
+          platform: "github",
+          username: "x",
+          qrKey: null,
+        })),
+      },
+    });
+    expect(tooMany.status).toBe(400);
+    const emptyBody = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {},
+    });
+    expect(emptyBody.status).toBe(400);
+
+    await app.close();
+  });
+
+  test("二维码上传：key 带租户前缀；保存/替换/删除清理旧文件；租户隔离（禁止引用他人 key 与 settings key）", async () => {
+    const {
+      app,
+      call,
+      aliceCookie,
+      bobCookie,
+      aliceTenant,
+      bobTenant,
+      storage,
+    } = await setup();
+
+    const aliceKey1 = await uploadQr(call, aliceCookie);
+    expect(aliceKey1).toMatch(
+      new RegExp(`^tenants/${aliceTenant.id}/social-qr-[0-9a-f]{12}\\.png$`),
+    );
+    expect(storage.puts.at(-1)?.key).toBe(aliceKey1);
+
+    const bobKey = await uploadQr(call, bobCookie);
+    expect(bobKey).toMatch(
+      new RegExp(`^tenants/${bobTenant.id}/social-qr-[0-9a-f]{12}\\.png$`),
+    );
+
+    // 不支持类型 400 且不写 storage
+    const beforePuts = storage.puts.length;
+    const badForm = new FormData();
+    badForm.append(
+      "file",
+      new Blob([new Uint8Array([1])], { type: "image/gif" }),
+      "x.gif",
+    );
+    const badType = await call("/admin/auth/profile/social-qr", {
+      method: "PUT",
+      cookie: aliceCookie,
+      body: badForm,
+    });
+    expect(badType.status).toBe(400);
+    expect(storage.puts.length).toBe(beforePuts);
+
+    // 保存自己的 key 成功
+    const saved = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {
+        socialLinks: [
+          { platform: "wechat", username: "wx_alice", qrKey: aliceKey1 },
+        ],
+      },
+    });
+    expect(saved.status).toBe(200);
+    expect(
+      (saved.data as { socialLinks: Array<{ qrKey: string | null }> })
+        .socialLinks[0].qrKey,
+    ).toBe(aliceKey1);
+
+    // A 不能引用 B 的 key；也不能引用站点设置前缀 key / 路径穿越 key
+    for (const qrKey of [
+      bobKey,
+      "settings/social-qr-deadbeef.png",
+      `tenants/${aliceTenant.id}/../${bobTenant.id}/social-qr-deadbeef.png`,
+    ]) {
+      const res = await call("/admin/auth/profile", {
+        method: "PATCH",
+        cookie: aliceCookie,
+        body: { socialLinks: [{ platform: "wechat", username: "wx", qrKey }] },
+      });
+      expect(res.status).toBe(400);
+    }
+
+    // A 不能删除 B 的 key（泛格式通过，service 租户归属拒绝）
+    const deletedBefore = storage.deletedKeys.length;
+    const crossDelete = await call("/admin/auth/profile/social-qr", {
+      method: "DELETE",
+      cookie: aliceCookie,
+      body: { qrKey: bobKey },
+    });
+    expect(crossDelete.status).toBe(400);
+    expect(storage.deletedKeys.length).toBe(deletedBefore);
+
+    // 替换二维码：旧 key 被清理
+    const aliceKey2 = await uploadQr(call, aliceCookie);
+    const replaced = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {
+        socialLinks: [
+          { platform: "wechat", username: "wx_alice", qrKey: aliceKey2 },
+        ],
+      },
+    });
+    expect(replaced.status).toBe(200);
+    expect(storage.deletedKeys).toContain(aliceKey1);
+
+    // 删除行（socialLinks 为空）：旧 key 被清理
+    const cleared = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: { socialLinks: [] },
+    });
+    expect(cleared.status).toBe(200);
+    expect((cleared.data as { socialLinks: unknown[] }).socialLinks).toEqual(
+      [],
+    );
+    expect(storage.deletedKeys).toContain(aliceKey2);
+
+    // deleteSocialQr：未引用的自有 key 直接删除
+    const aliceKey3 = await uploadQr(call, aliceCookie);
+    const bobDelete = await call("/admin/auth/profile/social-qr", {
+      method: "DELETE",
+      cookie: bobCookie,
+      body: { qrKey: bobKey },
+    });
+    expect(bobDelete.status).toBe(204);
+    expect(storage.deletedKeys).toContain(bobKey);
+
+    // 已保存引用不删
+    const save3 = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {
+        socialLinks: [
+          { platform: "wechat", username: "wx_alice", qrKey: aliceKey3 },
+        ],
+      },
+    });
+    expect(save3.status).toBe(200);
+    const keepDelete = await call("/admin/auth/profile/social-qr", {
+      method: "DELETE",
+      cookie: aliceCookie,
+      body: { qrKey: aliceKey3 },
+    });
+    expect(keepDelete.status).toBe(204);
+    expect(storage.deletedKeys).not.toContain(aliceKey3);
+
+    // 非法格式 key → 400
+    for (const qrKey of [
+      "../photos/a.webp",
+      "settings/social-qr-abc.png",
+      `tenants/${aliceTenant.id}/social-qr-ABC.png`,
+      "",
+    ]) {
+      const res = await call("/admin/auth/profile/social-qr", {
+        method: "DELETE",
+        cookie: aliceCookie,
+        body: { qrKey },
+      });
+      expect(res.status).toBe(400);
+    }
+
+    await app.close();
+  });
+
+  test("孤儿 QR 清理：只删本租户前缀、超过 1 小时且未被引用的对象", async () => {
+    const { app, call, aliceCookie, aliceTenant, bobTenant, storage } =
+      await setup();
+    const keepKey = await uploadQr(call, aliceCookie);
+    await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: aliceCookie,
+      body: {
+        socialLinks: [{ platform: "wechat", username: "wx", qrKey: keepKey }],
+      },
+    });
+    const now = Date.now();
+    const old = new Date(now - 2 * 60 * 60 * 1000);
+    const fresh = new Date(now);
+    const oldOrphan = `tenants/${aliceTenant.id}/social-qr-aaaaaaaaaaaa.png`;
+    const freshOrphan = `tenants/${aliceTenant.id}/social-qr-bbbbbbbbbbbb.png`;
+    const otherTenantOrphan = `tenants/${bobTenant.id}/social-qr-cccccccccccc.png`;
+    storage.files = [
+      { key: keepKey, lastModified: old },
+      { key: oldOrphan, lastModified: old },
+      { key: freshOrphan, lastModified: fresh },
+      { key: otherTenantOrphan, lastModified: old },
+    ];
+
+    await uploadQr(call, aliceCookie);
+    expect(storage.deletedKeys).toContain(oldOrphan);
+    expect(storage.deletedKeys).not.toContain(keepKey);
+    expect(storage.deletedKeys).not.toContain(freshOrphan);
+    expect(storage.deletedKeys).not.toContain(otherTenantOrphan);
+
+    await app.close();
+  });
+
+  test("首次改密前不可读写个人资料社交平台（403）", async () => {
+    const fake = new InMemoryPrisma();
+    const tenant = fake.seedTenant("eve");
+    await fake.seedUser({
+      username: "eve",
+      password: "eve-pass",
+      role: "user",
+      mustChangePassword: true,
+      tenantId: tenant.id,
+    });
+    const { app, call } = await createApp(fake);
+    const login = await call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "eve", password: "eve-pass" },
+    });
+    expect(login.status).toBe(200);
+    const getProfile = await call("/admin/auth/profile", {
+      cookie: login.cookie,
+    });
+    expect(getProfile.status).toBe(403);
+    const patch = await call("/admin/auth/profile", {
+      method: "PATCH",
+      cookie: login.cookie,
+      body: { socialLinks: [] },
+    });
+    expect(patch.status).toBe(403);
     await app.close();
   });
 });

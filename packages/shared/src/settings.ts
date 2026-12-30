@@ -201,6 +201,36 @@ export const deleteSocialQrInputSchema = z.object({
 });
 export type DeleteSocialQrInput = z.infer<typeof deleteSocialQrInputSchema>;
 
+/**
+ * 租户个人资料的平台二维码 storage key 前缀（JIANGLIUER-562）：
+ * `tenants/<tenantId>/social-qr-`（含尾 `-`，直接用于拼接 key 与按前缀列举孤儿）。
+ */
+export function tenantSocialQrPrefix(tenantId: string): string {
+  return `tenants/${tenantId}/social-qr-`;
+}
+
+const TENANT_SOCIAL_QR_KEY_SUFFIX = /^[0-9a-f]+\.(?:png|jpg|webp)$/;
+
+/** 租户级平台二维码 storage key 泛格式（租户归属另由 isTenantSocialQrKey 校验）。 */
+export const TENANT_SOCIAL_QR_KEY_REGEX =
+  /^tenants\/[A-Za-z0-9_-]+\/social-qr-[0-9a-f]+\.(?:png|jpg|webp)$/;
+
+/** key 是否属于指定租户的社交平台二维码（严格租户隔离，防止引用他人 key）。 */
+export function isTenantSocialQrKey(qrKey: string, tenantId: string): boolean {
+  if (!tenantId) return false;
+  const prefix = tenantSocialQrPrefix(tenantId);
+  if (!qrKey.startsWith(prefix)) return false;
+  return TENANT_SOCIAL_QR_KEY_SUFFIX.test(qrKey.slice(prefix.length));
+}
+
+/** 清理未保存的租户平台二维码上传对象请求体。 */
+export const deleteTenantSocialQrInputSchema = z.object({
+  qrKey: z.string().regex(TENANT_SOCIAL_QR_KEY_REGEX, "二维码 key 格式不正确"),
+});
+export type DeleteTenantSocialQrInput = z.infer<
+  typeof deleteTenantSocialQrInputSchema
+>;
+
 const LEGACY_LABEL_ALIASES = new Map<string, SocialPlatformKey>([
   ["微博", "weibo"],
   ["新浪微博", "weibo"],
