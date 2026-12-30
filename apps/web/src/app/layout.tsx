@@ -10,16 +10,16 @@ const siteUrl = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: "江流儿摄影",
-    template: "%s | 江流儿摄影",
+    default: "江流儿的奇奇怪怪收集站",
+    template: "%s | 江流儿的奇奇怪怪收集站",
   },
-  description: "江流儿的个人摄影作品集。",
+  description: "江流儿的奇奇怪怪收集站，收集奇奇怪怪的瞬间与物件。",
   openGraph: {
     type: "website",
     locale: "zh_CN",
-    siteName: "江流儿摄影",
-    title: "江流儿摄影",
-    description: "江流儿的个人摄影作品集。",
+    siteName: "江流儿的奇奇怪怪收集站",
+    title: "江流儿的奇奇怪怪收集站",
+    description: "江流儿的奇奇怪怪收集站，收集奇奇怪怪的瞬间与物件。",
     url: siteUrl,
   },
 };

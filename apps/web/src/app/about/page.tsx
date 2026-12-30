@@ -4,7 +4,7 @@ import { loadSettings } from "@/lib/settings";
 
 export const metadata = {
   title: "关于",
-  description: "关于江流儿摄影",
+  description: "关于江流儿的奇奇怪怪收集站",
 };
 
 export default function AboutPage() {

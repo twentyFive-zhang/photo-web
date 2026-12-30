@@ -10,16 +10,16 @@ export default function Home() {
     <main className="flex w-full flex-1 flex-col items-center px-6 py-24">
       <section className="w-full max-w-2xl space-y-6 text-center">
         <p className="text-xs uppercase tracking-[0.35em] text-neutral-500">
-          Jiangliuer Photography
+          Jiangliuer's Cabinet of Curiosities
         </p>
-        <h1 className="text-5xl font-medium tracking-tight text-neutral-100 sm:text-7xl">
-          江流儿摄影
+        <h1 className="text-4xl font-medium tracking-tight text-neutral-100 sm:text-6xl">
+          江流儿的奇奇怪怪收集站
         </h1>
         <p className="mx-auto max-w-md text-base leading-7 text-neutral-400">
-          光与影的记录。作品集正在整理中，很快见。
+          收集散落在日常里的奇奇怪怪。正在整理中，很快见。
         </p>
         <div className="mx-auto h-px w-16 bg-neutral-800" />
-        <p className="text-sm text-neutral-600">个人摄影作品</p>
+        <p className="text-sm text-neutral-600">个人奇奇怪怪收集</p>
         <Link
           className="inline-block rounded-full border border-neutral-700 px-5 py-2 text-sm text-neutral-300 transition-colors hover:border-neutral-400"
           href="/albums"

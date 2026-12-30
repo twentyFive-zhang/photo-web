@@ -6,7 +6,7 @@ import { fetchApi } from "@/lib/fetch-api";
 
 export const metadata = {
   title: "专辑",
-  description: "江流儿的摄影专辑",
+  description: "江流儿的收集专辑",
 };
 
 export default function AlbumsPage() {

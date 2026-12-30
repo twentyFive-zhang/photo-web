@@ -31,7 +31,7 @@ export async function generateMetadata({
   )?.url;
   return {
     title: album.title,
-    description: album.description ?? `${album.title} — 江流儿摄影专辑`,
+    description: album.description ?? `${album.title} — 江流儿的奇奇怪怪收集站`,
     openGraph: {
       title: album.title,
       description: album.description ?? undefined,

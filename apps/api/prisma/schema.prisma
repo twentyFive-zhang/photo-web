@@ -330,7 +330,7 @@ model NetdiskPushFailure {
 
 model SiteSetting {
   id                String   @id @default("singleton")
-  siteName          String   @default("江流儿摄影")
+  siteName          String   @default("江流儿的奇奇怪怪收集站")
   siteDescription   String   @default("")
   about             String   @default("")
   contactEmail      String?
