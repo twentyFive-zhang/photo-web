@@ -2,7 +2,10 @@ import { randomBytes } from "node:crypto";
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
+  type OnApplicationBootstrap,
+  type OnModuleDestroy,
 } from "@nestjs/common";
 import type {
   PublicSiteSetting,
@@ -30,6 +33,12 @@ const SOCIAL_QR_MIME_EXT: Record<string, string> = {
 const SOCIAL_QR_PREFIX = "settings/social-qr-";
 /** 孤儿平台二维码保护期：避免并发标签页刚上传未保存的文件被 GC 误删。 */
 const SOCIAL_QR_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+/** 孤儿平台二维码后台扫描间隔：兜底清理页面异常关闭/长期未保存的上传与历史遗留对象。 */
+export const SOCIAL_QR_ORPHAN_SWEEP_INTERVAL_MS = 60_000;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 function socialQrKeysOf(links: SiteSetting["socialLinks"]): Set<string> {
   return new Set(
@@ -65,11 +74,41 @@ function toSiteSetting(setting: {
 }
 
 @Injectable()
-export class SettingsService {
+export class SettingsService
+  implements OnApplicationBootstrap, OnModuleDestroy
+{
+  private readonly logger = new Logger(SettingsService.name);
+  private orphanSweepTimer: ReturnType<typeof setInterval> | undefined;
+  private orphanSweepRunning = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
   ) {}
+
+  /** 启动孤儿扫描定时器并立即扫一次，覆盖历史遗留孤儿对象。 */
+  async onApplicationBootstrap(): Promise<void> {
+    this.startOrphanSweep();
+    await this.sweepOrphanSocialQr();
+  }
+
+  onModuleDestroy(): void {
+    if (this.orphanSweepTimer !== undefined) {
+      clearInterval(this.orphanSweepTimer);
+      this.orphanSweepTimer = undefined;
+    }
+  }
+
+  private startOrphanSweep(): void {
+    if (this.orphanSweepTimer !== undefined) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void this.sweepOrphanSocialQr();
+    }, SOCIAL_QR_ORPHAN_SWEEP_INTERVAL_MS);
+    timer.unref?.();
+    this.orphanSweepTimer = timer;
+  }
 
   /** 单例站点设置；不存在时创建默认值。 */
   async get(): Promise<SiteSetting> {
@@ -125,12 +164,18 @@ export class SettingsService {
         .map((link) => link.qrKey)
         .filter((key): key is string => key !== null && !nextKeys.has(key));
       if (staleKeys.length > 0) {
-        // best effort：已替换/删除行的旧二维码清理失败不影响保存
-        await this.storage.deleteMany(staleKeys).catch(() => undefined);
+        // 清理前按已落库配置再校验一次（并发保存安全）；best effort，清理失败不影响保存
+        const persistedKeys = await this.readPersistedSocialQrKeys();
+        const deletable =
+          persistedKeys === null
+            ? []
+            : staleKeys.filter((key) => !persistedKeys.has(key));
+        if (deletable.length > 0) {
+          await this.storage.deleteMany(deletable).catch(() => undefined);
+        }
       }
     }
-    const persistedLinks = nextSocialLinks ?? current.socialLinks;
-    await this.cleanupOrphanSocialQr(socialQrKeysOf(persistedLinks));
+    await this.cleanupOrphanSocialQr();
     return toSiteSetting(setting);
   }
 
@@ -160,35 +205,70 @@ export class SettingsService {
     if (!ext) {
       throw new BadRequestException("缺少文件字段 file 或类型不支持");
     }
-    const current = await this.get();
     const key = `${SOCIAL_QR_PREFIX}${randomBytes(6).toString("hex")}.${ext}`;
     await this.storage.put(key, file.buffer);
-    await this.cleanupOrphanSocialQr(socialQrKeysOf(current.socialLinks));
+    await this.cleanupOrphanSocialQr();
     return { qrKey: key };
   }
 
   /**
    * 清理未保存引用的平台二维码上传对象（孤儿清理）：前端替换/移除/离开页面时主动调用；
-   * 已被当前已保存设置引用的 key 不删除（由保存流程管理），格式非法直接拒绝。
+   * 删除前按已落库的 SiteSetting.socialLinks 校验，仍被引用的 key 跳过，格式非法直接拒绝。
    */
   async deleteSocialQr(qrKey: string): Promise<void> {
     if (!SOCIAL_QR_KEY_REGEX.test(qrKey)) {
       throw new BadRequestException("二维码 key 格式不正确");
     }
-    const current = await this.get();
-    if (socialQrKeysOf(current.socialLinks).has(qrKey)) {
+    const persistedKeys = await this.readPersistedSocialQrKeys();
+    if (persistedKeys === null || persistedKeys.has(qrKey)) {
       return;
     }
     await this.storage.deleteMany([qrKey]).catch(() => undefined);
   }
 
   /**
-   * 兜底扫描 settings/social-qr-* 孤儿对象：不在已保存 socialLinks 引用中且超过保护期
-   * （1 小时）的删除，best effort；用于清理页面异常关闭/上传后未保存等残留。
+   * 定期孤儿清理（定时器 tick + 启动时）：重新读取已保存的 SiteSetting.socialLinks，
+   * 清理超过保护期（1 小时）且未被引用的 settings/social-qr-* 对象。
+   * 串行防重入，失败只记警告，不影响主流程。
    */
-  private async cleanupOrphanSocialQr(
-    persistedKeys: Set<string>,
-  ): Promise<string[]> {
+  async sweepOrphanSocialQr(): Promise<string[]> {
+    if (this.orphanSweepRunning) {
+      return [];
+    }
+    this.orphanSweepRunning = true;
+    try {
+      const orphans = await this.cleanupOrphanSocialQr();
+      if (orphans.length > 0) {
+        this.logger.log(`平台二维码孤儿清理：${orphans.length} 个`);
+      }
+      return orphans;
+    } catch (error: unknown) {
+      this.logger.warn(`平台二维码孤儿扫描失败：${errorMessage(error)}`);
+      return [];
+    } finally {
+      this.orphanSweepRunning = false;
+    }
+  }
+
+  /** 读取已落库 socialLinks 中引用的二维码 key 集合；读取失败返回 null（跳过清理）。 */
+  private async readPersistedSocialQrKeys(): Promise<Set<string> | null> {
+    try {
+      const current = await this.get();
+      return socialQrKeysOf(current.socialLinks);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 兜底扫描 settings/social-qr-* 孤儿对象：清理前重新读取已保存的 SiteSetting.socialLinks，
+   * 删除不在引用中且超过保护期（1 小时）的对象，best effort。
+   */
+  private async cleanupOrphanSocialQr(): Promise<string[]> {
+    const persistedKeys = await this.readPersistedSocialQrKeys();
+    if (persistedKeys === null) {
+      return [];
+    }
     let files: Array<{ key: string; lastModified: Date }>;
     try {
       files = await this.storage.list(SOCIAL_QR_PREFIX);
