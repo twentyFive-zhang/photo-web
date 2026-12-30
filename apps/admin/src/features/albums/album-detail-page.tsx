@@ -4,6 +4,7 @@ import {
   type BatchRebuildDepthInput,
   type BatchRebuildDepthResult,
   displayNameOf,
+  formatExifLine,
   type ResolvedPhotoParallax,
 } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -111,6 +112,9 @@ function AlbumDetail({ albumId }: { albumId: string }) {
     photoId: string;
     src: string;
     alt: string;
+    title: string | null;
+    caption: string | null;
+    exif: string | null;
     width: number;
     height: number;
   } | null>(null);
@@ -422,6 +426,9 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       photoId: photo.id,
       src: mediaUrl(display.key),
       alt: photo.title ?? "照片",
+      title: photo.title,
+      caption: photo.caption,
+      exif: formatExifLine(photo.exif),
       width: display.width,
       height: display.height,
     });
@@ -771,6 +778,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
       {parallax && parallaxPhoto && (
         <ParallaxViewer
           alt={parallax.alt}
+          caption={parallax.caption}
           depthError={parallaxPhoto.depth?.error ?? null}
           depthSrc={
             parallaxPhoto.depth?.status === "READY" && parallaxPhoto.depth.key
@@ -778,6 +786,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
               : null
           }
           depthStatus={parallaxPhoto.depth?.status ?? null}
+          exif={parallax.exif}
           onClose={() => setParallax(null)}
           onRebuildDepth={
             isSuperAdmin
@@ -795,6 +804,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
           savePending={saveParallaxMutation.isPending}
           src={parallax.src}
           height={parallax.height}
+          title={parallax.title}
           width={parallax.width}
         />
       )}

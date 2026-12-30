@@ -1,10 +1,12 @@
 "use client";
 
 import type { PhotoParallax } from "@photo/shared";
+import { resolveParallaxLayerPlan } from "@photo/shared";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -100,37 +102,102 @@ function StaticPhoto({ photo }: { photo: ZoomPhoto }) {
   );
 }
 
-function ActivePhoto({ photo }: { photo: ZoomPhoto }) {
+/** 叠层内容层：标题 / EXIF 摘要 / 说明，位于底层与前景之间（前景主体压在文字之上）。 */
+function PhotoContentLayer({
+  photo,
+}: {
+  photo: Pick<ZoomPhoto, "title" | "exif" | "caption">;
+}) {
+  if (!photo.title && !photo.exif && !photo.caption) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1 px-4 pb-4 text-center text-xs text-white/80 [text-shadow:0_1px_3px_rgb(0_0_0/0.8)]">
+      {photo.title && (
+        <p className="text-sm font-medium text-white/90">{photo.title}</p>
+      )}
+      {photo.exif && <p>{photo.exif}</p>}
+      {photo.caption && <p>{photo.caption}</p>}
+    </div>
+  );
+}
+
+function ActivePhoto({
+  photo,
+  onStackedChange,
+}: {
+  photo: ZoomPhoto;
+  /** 叠层状态变化时上报（publicId + 是否叠层），供父组件隐藏固定底部信息层。 */
+  onStackedChange?: (publicId: string, stacked: boolean) => void;
+}) {
   const active =
     Boolean(photo.depthSrc) && canParallax(photo.depthSrc, photo.parallax);
-  const { ref, activeRenderer } = useParallaxActiveRenderer({
+  const { ref, activeRenderer, webgpuConfirmed } = useParallaxActiveRenderer({
     active,
     src: photo.src,
     depthSrc: photo.depthSrc,
   });
+  const plan = resolveParallaxLayerPlan(photo.parallax, {
+    activeRenderer,
+    webgpuConfirmed,
+  });
+  const stacked = active && plan.mode === "stack";
+  const { publicId } = photo;
+
+  useEffect(() => {
+    onStackedChange?.(publicId, stacked);
+    return () => onStackedChange?.(publicId, false);
+  }, [onStackedChange, publicId, stacked]);
+
   if (!photo.depthSrc || !active) {
     return <StaticPhoto photo={photo} />;
   }
+
+  const baseLayer = plan.mode === "stack" ? plan.base : plan.layer;
   return (
-    <img-auto-parallax
-      {...parallaxAttrs(photo.parallax, { viewer: true, activeRenderer })}
-      alt={photo.alt}
-      className="block h-full w-full rounded-[8px] object-contain"
-      decoding="async"
-      ref={ref}
-      src={photo.src}
-      src-depth={photo.depthSrc}
-    >
-      {/* 自定义元素尚未定义/加载失败时的静态兜底，定义后由 Shadow DOM 接管 */}
-      {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
-      <img
+    <div className="relative h-full w-full">
+      {/* 底层元素单/叠层共用同一元素，避免切换时重挂 WebGPU 上下文 */}
+      <img-auto-parallax
+        {...parallaxAttrs(photo.parallax, {
+          viewer: true,
+          activeRenderer,
+          layer: baseLayer,
+        })}
         alt={photo.alt}
-        className="block h-full w-full rounded-[8px] object-contain"
+        className={
+          stacked
+            ? "absolute inset-0 block h-full w-full rounded-[8px] object-contain"
+            : "block h-full w-full rounded-[8px] object-contain"
+        }
         decoding="async"
-        loading="lazy"
+        ref={ref}
         src={photo.src}
-      />
-    </img-auto-parallax>
+        src-depth={photo.depthSrc}
+      >
+        {/* 自定义元素尚未定义/加载失败时的静态兜底，定义后由 Shadow DOM 接管 */}
+        {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
+        <img
+          alt={photo.alt}
+          className="block h-full w-full rounded-[8px] object-contain"
+          decoding="async"
+          loading="lazy"
+          src={photo.src}
+        />
+      </img-auto-parallax>
+      {stacked && <PhotoContentLayer photo={photo} />}
+      {stacked && (
+        <img-auto-parallax
+          {...parallaxAttrs(photo.parallax, {
+            viewer: true,
+            activeRenderer,
+            layer: "foreground",
+          })}
+          alt=""
+          className="pointer-events-none absolute inset-0 block h-full w-full rounded-[8px] object-contain"
+          decoding="async"
+          src={photo.src}
+          src-depth={photo.depthSrc}
+        />
+      )}
+    </div>
   );
 }
 
@@ -157,6 +224,19 @@ export function PhotoZoomViewer({
   }
   const activeSlideRef = useRef<HTMLDivElement | null>(null);
   const pointerStartRef = useRef<Point | null>(null);
+  // 叠层照片的信息由内容层渲染在照片内（底层与前景之间），固定底部信息层隐藏
+  const [stackedId, setStackedId] = useState<string | null>(null);
+  const handleStackedChange = useCallback(
+    (publicId: string, stacked: boolean) => {
+      setStackedId((current) => {
+        if (stacked) {
+          return current === publicId ? current : publicId;
+        }
+        return current === publicId ? null : current;
+      });
+    },
+    [],
+  );
 
   const hasCapable = photos.some((photo) =>
     canParallax(photo.depthSrc, photo.parallax),
@@ -215,6 +295,7 @@ export function PhotoZoomViewer({
   if (!current) {
     return null;
   }
+  const currentStacked = current.publicId === stackedId;
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     pointerStartRef.current =
@@ -298,7 +379,10 @@ export function PhotoZoomViewer({
                     ref={index === activeIndex ? activeSlideRef : undefined}
                   >
                     {index === activeIndex && ready && effectEnabled ? (
-                      <ActivePhoto photo={photo} />
+                      <ActivePhoto
+                        onStackedChange={handleStackedChange}
+                        photo={photo}
+                      />
                     ) : (
                       <StaticPhoto photo={photo} />
                     )}
@@ -313,7 +397,10 @@ export function PhotoZoomViewer({
             ref={activeSlideRef}
           >
             {ready && effectEnabled ? (
-              <ActivePhoto photo={current} />
+              <ActivePhoto
+                onStackedChange={handleStackedChange}
+                photo={current}
+              />
             ) : (
               <StaticPhoto photo={current} />
             )}
@@ -369,15 +456,19 @@ export function PhotoZoomViewer({
           </>
         )}
 
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[62] flex flex-col items-center gap-1 px-4 pb-4 text-center text-xs text-white/80 [text-shadow:0_1px_3px_rgb(0_0_0/0.8)]">
-          {current.title && (
-            <p className="text-sm font-medium text-white/90">{current.title}</p>
-          )}
-          {current.exif && <p>{current.exif}</p>}
-          {current.caption && <p>{current.caption}</p>}
-          <div aria-live="polite" className="sr-only">
-            第 {activeIndex + 1} 张，共 {photos.length} 张
+        {!currentStacked && (
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[62] flex flex-col items-center gap-1 px-4 pb-4 text-center text-xs text-white/80 [text-shadow:0_1px_3px_rgb(0_0_0/0.8)]">
+            {current.title && (
+              <p className="text-sm font-medium text-white/90">
+                {current.title}
+              </p>
+            )}
+            {current.exif && <p>{current.exif}</p>}
+            {current.caption && <p>{current.caption}</p>}
           </div>
+        )}
+        <div aria-live="polite" className="sr-only">
+          第 {activeIndex + 1} 张，共 {photos.length} 张
         </div>
       </DialogContent>
     </Dialog>

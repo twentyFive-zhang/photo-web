@@ -1,4 +1,8 @@
-import type { ParallaxActiveRenderer, PhotoParallax } from "@photo/shared";
+import type {
+  ParallaxActiveRenderer,
+  ParallaxLayer,
+  PhotoParallax,
+} from "@photo/shared";
 import { effectiveParallaxLayer, resolvePhotoParallax } from "@photo/shared";
 
 // 动态 import 只在 effect 中触发一次：define 模块顶层会调 customElements.define，
@@ -33,12 +37,15 @@ export function canParallax(
  * 把解析后的视差参数转成 `<img-auto-parallax>` 的 kebab-case 属性。
  * 非 image 层只在 `activeRenderer === "webgpu"` 时下发，否则以 image 层渲染，
  * 防止 WebGL 回退 / 未就绪 / 无 WebGPU 时照片被隐藏。
+ * 调用方已按叠层方案算好层时可通过 `layer` 覆盖（如叠层底层 background/flat、
+ * 前景 foreground，或卡片无内容层时回退 image）。
  */
 export function parallaxAttrs(
   params: Partial<PhotoParallax> | null | undefined,
   opts?: {
     viewer?: boolean;
     activeRenderer?: ParallaxActiveRenderer | null;
+    layer?: ParallaxLayer;
   },
 ) {
   const resolved = resolvePhotoParallax(params);
@@ -55,10 +62,12 @@ export function parallaxAttrs(
     "focus-blur": resolved.focusBlur,
     "focus-blur-on": resolved.focusBlurOn,
     cutoff: resolved.cutoff,
-    layer: effectiveParallaxLayer(
-      resolved.layer,
-      opts?.activeRenderer,
-      resolved.disabled,
-    ),
+    layer:
+      opts?.layer ??
+      effectiveParallaxLayer(
+        resolved.layer,
+        opts?.activeRenderer,
+        resolved.disabled,
+      ),
   };
 }

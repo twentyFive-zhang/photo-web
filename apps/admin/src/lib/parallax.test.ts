@@ -52,4 +52,31 @@ describe("adminParallaxAttrs layer gating", () => {
     expect(attrs.layer).toBe("image");
     expect(attrs.disabled).toBe(true);
   });
+
+  test("叠层选项：显式下发底层/前景图层并固定 document 悬停目标", () => {
+    const values = resolvePhotoParallax({
+      layered: true,
+      layer: "background",
+      cutoff: 0.55,
+    });
+    const base = adminParallaxAttrs(values, "webgpu", {
+      layer: "background",
+      stack: true,
+    });
+    expect(base.layer).toBe("background");
+    expect(base["trigger-hover-target"]).toBe("document");
+    expect(base.cutoff).toBe(0.55);
+
+    const foreground = adminParallaxAttrs(values, "webgpu", {
+      layer: "foreground",
+      stack: true,
+    });
+    expect(foreground.layer).toBe("foreground");
+    expect(foreground["trigger-hover-target"]).toBe("document");
+
+    // 非叠层不下发 trigger-hover-target（保持既有 toEqual 断言）
+    expect(adminParallaxAttrs(values, "webgpu")).not.toHaveProperty(
+      "trigger-hover-target",
+    );
+  });
 });

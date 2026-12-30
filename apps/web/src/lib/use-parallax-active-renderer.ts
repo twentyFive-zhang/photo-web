@@ -11,19 +11,22 @@ type ActiveRendererStats = {
 type TrackedRenderer = {
   key: string;
   renderer: ParallaxActiveRenderer;
+  /** 当前源是否已确认 WebGPU 就绪（error/unsupported/ready 非 webgpu 置假；loading/static 保持）。 */
+  webgpuConfirmed: boolean;
 };
 
-/** 读取自定义元素当前实际渲染后端：仅 state=ready 时取 data-renderer / stats.renderer。 */
-function readElementActiveRenderer(
-  element: HTMLElement | null,
-): ParallaxActiveRenderer {
-  if (!element) return "static";
+/** 读取自定义元素当前渲染状态与后端：仅 state=ready 时信任 data-renderer / stats.renderer。 */
+function readElementRenderState(element: HTMLElement | null): {
+  state: string | undefined;
+  renderer: string | undefined;
+} {
+  if (!element) return { state: undefined, renderer: undefined };
   const statsRenderer = (element as HTMLElement & ActiveRendererStats).stats
     ?.renderer;
-  return parallaxActiveRenderer(
-    element.dataset.state,
-    element.dataset.renderer ?? statsRenderer,
-  );
+  return {
+    state: element.dataset.state,
+    renderer: element.dataset.renderer ?? statsRenderer,
+  };
 }
 
 /**
@@ -33,7 +36,9 @@ function readElementActiveRenderer(
  * - 组件静默转入 static/loading（#hibernate、disabled 不发事件）由 MutationObserver
  *   持续观察 data-state / data-renderer 捕获，state !== ready 即视为 static；
  * - activeRenderer 与当前 src/depthSrc 键绑定：源变化在当次渲染立即回退 static，
- *   不等被动 effect，避免一帧旧 webgpu 非 image 层导致照片空白。
+ *   不等被动 effect，避免一帧旧 webgpu 非 image 层导致照片空白；
+ * - webgpuConfirmed 为该源的粘性确认：ready+webgpu 置真，error/unsupported/ready 非 webgpu
+ *   置假，loading/static 保持。叠层据此切换，休眠/重载期间不会在单层与叠层间抖动。
  */
 export function useParallaxActiveRenderer({
   active,
@@ -46,33 +51,72 @@ export function useParallaxActiveRenderer({
 }): {
   ref: (element: HTMLElement | null) => void;
   activeRenderer: ParallaxActiveRenderer;
+  webgpuConfirmed: boolean;
 } {
   const [element, setElement] = useState<HTMLElement | null>(null);
   const sourceKey = `${src}\u0000${depthSrc ?? ""}`;
   const [tracked, setTracked] = useState<TrackedRenderer>({
     key: sourceKey,
     renderer: "static",
+    webgpuConfirmed: false,
   });
   const ref = useCallback((node: HTMLElement | null) => setElement(node), []);
 
-  const activeRenderer =
-    active && tracked.key === sourceKey ? tracked.renderer : "static";
+  const matches = active && tracked.key === sourceKey;
+  const activeRenderer: ParallaxActiveRenderer = matches
+    ? tracked.renderer
+    : "static";
+  const webgpuConfirmed = matches && tracked.webgpuConfirmed;
 
   useEffect(() => {
-    const setRenderer = (next: ParallaxActiveRenderer) => {
-      setTracked((current) =>
-        current.key === sourceKey && current.renderer === next
-          ? current
-          : { key: sourceKey, renderer: next },
-      );
+    const update = (
+      state: string | undefined,
+      renderer: string | undefined,
+    ) => {
+      setTracked((current) => {
+        const sameKey = current.key === sourceKey;
+        const nextRenderer = parallaxActiveRenderer(state, renderer);
+        let nextConfirmed = sameKey ? current.webgpuConfirmed : false;
+        if (state === "ready") {
+          nextConfirmed = nextRenderer === "webgpu";
+        } else if (state === "error" || state === "unsupported") {
+          nextConfirmed = false;
+        }
+        if (
+          sameKey &&
+          current.renderer === nextRenderer &&
+          current.webgpuConfirmed === nextConfirmed
+        ) {
+          return current;
+        }
+        return {
+          key: sourceKey,
+          renderer: nextRenderer,
+          webgpuConfirmed: nextConfirmed,
+        };
+      });
     };
     if (!active || !element) {
-      setRenderer("static");
+      setTracked((current) =>
+        current.key === sourceKey &&
+        current.renderer === "static" &&
+        !current.webgpuConfirmed
+          ? current
+          : { key: sourceKey, renderer: "static", webgpuConfirmed: false },
+      );
       return;
     }
-    const sync = () => setRenderer(readElementActiveRenderer(element));
+    const sync = () => {
+      const { state, renderer } = readElementRenderState(element);
+      update(state, renderer);
+    };
     const handleReady = () => sync();
-    const handleError = () => setRenderer("static");
+    const handleError = () =>
+      setTracked({
+        key: sourceKey,
+        renderer: "static",
+        webgpuConfirmed: false,
+      });
     const observer = new MutationObserver(sync);
     observer.observe(element, {
       attributes: true,
@@ -80,7 +124,6 @@ export function useParallaxActiveRenderer({
     });
     element.addEventListener("parallax-ready", handleReady);
     element.addEventListener("parallax-error", handleError);
-    setRenderer("static");
     sync();
     return () => {
       observer.disconnect();
@@ -89,5 +132,5 @@ export function useParallaxActiveRenderer({
     };
   }, [active, element, sourceKey]);
 
-  return { ref, activeRenderer };
+  return { ref, activeRenderer, webgpuConfirmed };
 }
