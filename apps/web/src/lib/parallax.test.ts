@@ -128,4 +128,33 @@ describe("parallaxAttrs layer gating", () => {
     );
     expect(ready.layer).toBe("flat");
   });
+
+  test("显式 layer 覆盖用于叠层底层 / 前景与卡片整图回退", () => {
+    expect(
+      parallaxAttrs(
+        { layer: "image", cutoff: 0.55 },
+        { viewer: true, activeRenderer: "webgpu", layer: "background" },
+      ),
+    ).toMatchObject({ layer: "background", cutoff: 0.55 });
+    expect(
+      parallaxAttrs(
+        { layer: "background", cutoff: 0.55 },
+        { viewer: true, activeRenderer: "webgpu", layer: "foreground" },
+      ).layer,
+    ).toBe("foreground");
+    // 叠层期间元素休眠（activeRenderer=static）仍保持已确认的叠层图层，不来回切换
+    expect(
+      parallaxAttrs(
+        { layered: true, layer: "flat" },
+        { viewer: true, activeRenderer: "static", layer: "flat" },
+      ).layer,
+    ).toBe("flat");
+    // 卡片无内容层：叠层照片按整图 image 层展示
+    expect(
+      parallaxAttrs(
+        { layered: true, layer: "background" },
+        { activeRenderer: "webgpu", layer: "image" },
+      ).layer,
+    ).toBe("image");
+  });
 });

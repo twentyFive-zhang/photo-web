@@ -25,7 +25,7 @@ export function toPhotoDepth(depth: DbPhotoDepth): SharedPhotoDepth {
   };
 }
 
-/** DB 照片 JSONB 视差参数 → shared 14 键视图（缺省 / 非法为 null）。 */
+/** DB 照片 JSONB 视差参数 → shared 15 键视图（缺省 / 非法为 null）。 */
 export function toPhotoParallax(photo: { parallax: unknown }): PhotoParallax {
   const stored = parseStoredParallax(photo.parallax);
   return {
@@ -43,5 +43,6 @@ export function toPhotoParallax(photo: { parallax: unknown }): PhotoParallax {
     disabled: stored.disabled ?? null,
     cutoff: stored.cutoff ?? null,
     layer: stored.layer ?? null,
+    layered: stored.layered ?? null,
   };
 }

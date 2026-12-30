@@ -12,8 +12,8 @@ try {
     update: {},
     create: {
       id: "singleton",
-      siteName: "江流儿摄影",
-      siteDescription: "个人摄影作品",
+      siteName: "江流儿的奇奇怪怪收集站",
+      siteDescription: "收集奇奇怪怪的瞬间与物件",
     },
   });
 

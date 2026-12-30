@@ -582,9 +582,9 @@ export function buildOpenApiDocument(): OpenApiDocument {
   return new OpenApiGeneratorV31(registry.definitions).generateDocument({
     openapi: "3.1.0",
     info: {
-      title: "江流儿摄影 API",
+      title: "江流儿的奇奇怪怪收集站 API",
       version: "0.2.0",
-      description: "Personal photography portfolio API",
+      description: "Jiangliuer's Cabinet of Curiosities API",
     },
     servers: [{ url: "/" }],
   });

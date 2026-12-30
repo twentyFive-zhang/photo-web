@@ -21,6 +21,8 @@ declare module "react" {
         smoothing?: number | string;
         trigger?: string;
         "trigger-target"?: string;
+        "trigger-hover-target"?: string;
+        "trigger-scroll-target"?: string;
         idle?: string;
         multiplier?: number | string;
         zoom?: string;

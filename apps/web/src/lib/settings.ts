@@ -7,7 +7,7 @@ export async function loadSettings(): Promise<PublicSiteSetting> {
     return await fetchApi<PublicSiteSetting>("/settings");
   } catch {
     return {
-      siteName: "江流儿摄影",
+      siteName: "江流儿的奇奇怪怪收集站",
       siteDescription: "",
       about: "",
       contactEmail: null,
