@@ -30,6 +30,7 @@ import {
   setFeaturedInputSchema,
   setPhotoTagsInputSchema,
   siteSettingSchema,
+  socialQrUploadResultSchema,
   tagSchema,
   updateAlbumInputSchema,
   updatePhotoInputSchema,
@@ -409,6 +410,23 @@ export function buildOpenApiDocument(): OpenApiDocument {
     tags: ["settings"],
     request: { body: { content: json(updateSiteSettingInputSchema) } },
     responses: ok(siteSetting, "已更新"),
+  });
+  registry.registerPath({
+    method: "put",
+    path: "/api/admin/settings/social-qr",
+    summary:
+      "上传社交平台二维码（multipart，字段 file；PNG/JPEG/WebP）；返回 qrKey 写入对应行并随设置保存",
+    tags: ["settings"],
+    request: {
+      body: {
+        content: {
+          "multipart/form-data": {
+            schema: z.object({ file: z.string() }),
+          },
+        },
+      },
+    },
+    responses: ok(socialQrUploadResultSchema, "已上传，返回 qrKey"),
   });
 
   // ---------- baidu / import（M5 网盘导入） ----------

@@ -5,6 +5,9 @@ import {
   type NetdiskStatus,
   type ParallaxStats,
   type SiteSetting,
+  SOCIAL_PLATFORMS,
+  type SocialLink,
+  type SocialQrUploadResult,
   socialLinkSchema,
 } from "@photo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -37,6 +40,13 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch, mediaUrl } from "@/lib/api";
 import { AdminShell } from "@/lib/shell";
@@ -52,7 +62,8 @@ type BasicSettingsValues = z.infer<typeof basicSettingsSchema>;
 const socialLinksFormSchema = z.object({
   links: z.array(socialLinkSchema).max(20),
 });
-type SocialLinksFormValues = z.infer<typeof socialLinksFormSchema>;
+type SocialLinksFormInput = z.input<typeof socialLinksFormSchema>;
+type SocialLinksFormValues = z.output<typeof socialLinksFormSchema>;
 
 export function SettingsPage() {
   return (
@@ -869,23 +880,43 @@ function SocialLinksSection({
   onSave,
   saving,
 }: {
-  initial: { label: string; url: string }[];
-  onSave: (links: { label: string; url: string }[]) => void;
+  initial: SocialLink[];
+  onSave: (links: SocialLink[]) => void;
   saving: boolean;
 }) {
-  const form = useForm<SocialLinksFormValues>({
+  const form = useForm<SocialLinksFormInput, unknown, SocialLinksFormValues>({
     resolver: zodResolver(socialLinksFormSchema),
-    defaultValues: { links: initial },
+    defaultValues: {
+      links: initial.map((link) => ({ ...link, qrKey: link.qrKey ?? null })),
+    },
   });
   const { fields, append, remove } = useFieldArray({
     control: form.control,
     name: "links",
   });
 
+  const uploadQrMutation = useMutation({
+    mutationFn: ({ file }: { index: number; file: File }) => {
+      const body = new FormData();
+      body.append("file", file);
+      return apiFetch<SocialQrUploadResult>("/admin/settings/social-qr", {
+        method: "PUT",
+        body,
+      });
+    },
+    onSuccess: (result, { index }) => {
+      form.setValue(`links.${index}.qrKey`, result.qrKey, {
+        shouldDirty: true,
+      });
+      toast.success("平台二维码已上传，保存后生效");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
   return (
     <Card>
       <CardHeader>
-        <CardTitle>社交链接</CardTitle>
+        <CardTitle>社交平台</CardTitle>
       </CardHeader>
       <CardContent>
         <Form {...form}>
@@ -897,14 +928,46 @@ function SocialLinksSection({
               <p className="text-sm text-neutral-500">还没有添加。</p>
             )}
             {fields.map((field, index) => (
-              <div className="flex gap-2" key={field.id}>
+              <div
+                className="flex flex-wrap items-start gap-3 rounded-lg border border-neutral-800 p-3"
+                key={field.id}
+              >
                 <FormField
                   control={form.control}
-                  name={`links.${index}.label`}
-                  render={({ field }) => (
-                    <FormItem className="w-32">
+                  name={`links.${index}.platform`}
+                  render={({ field: platformField }) => (
+                    <FormItem className="w-36">
+                      <Select
+                        onValueChange={platformField.onChange}
+                        value={platformField.value}
+                      >
+                        <FormControl>
+                          <SelectTrigger aria-label="平台">
+                            <SelectValue placeholder="平台" />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {SOCIAL_PLATFORMS.map((platform) => (
+                            <SelectItem key={platform.key} value={platform.key}>
+                              {platform.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name={`links.${index}.username`}
+                  render={({ field: usernameField }) => (
+                    <FormItem className="min-w-40 flex-1">
                       <FormControl>
-                        <Input placeholder="名称" {...field} />
+                        <Input
+                          placeholder="平台用户名 / ID"
+                          {...usernameField}
+                        />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -912,18 +975,75 @@ function SocialLinksSection({
                 />
                 <FormField
                   control={form.control}
-                  name={`links.${index}.url`}
-                  render={({ field }) => (
-                    <FormItem className="flex-1">
-                      <FormControl>
-                        <Input placeholder="https://…" {...field} />
-                      </FormControl>
-                      <FormMessage />
-                    </FormItem>
-                  )}
+                  name={`links.${index}.qrKey`}
+                  render={({ field: qrField }) => {
+                    const qrKey = qrField.value;
+                    const uploading =
+                      uploadQrMutation.isPending &&
+                      uploadQrMutation.variables?.index === index;
+                    return (
+                      <FormItem>
+                        <div className="flex items-center gap-2">
+                          {qrKey ? (
+                            // biome-ignore lint/performance/noImgElement: 二维码走本地 /media，不走 next/image 优化
+                            <img
+                              alt="平台二维码"
+                              className="h-16 w-16 rounded-lg border border-neutral-800 object-cover"
+                              src={mediaUrl(qrKey)}
+                            />
+                          ) : (
+                            <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-neutral-900 px-1 text-center text-[10px] leading-tight text-neutral-600">
+                              无二维码
+                            </div>
+                          )}
+                          <div className="flex flex-col gap-1.5">
+                            <Button
+                              asChild
+                              className="border-dashed"
+                              size="sm"
+                              variant="outline"
+                            >
+                              <label className="cursor-pointer">
+                                {uploading
+                                  ? "上传中…"
+                                  : qrKey
+                                    ? "更换二维码"
+                                    : "上传二维码"}
+                                <input
+                                  accept="image/png,image/jpeg,image/webp"
+                                  className="hidden"
+                                  disabled={uploading}
+                                  onChange={(event) => {
+                                    const file = event.target.files?.[0];
+                                    event.target.value = "";
+                                    if (file) {
+                                      uploadQrMutation.mutate({ index, file });
+                                    }
+                                  }}
+                                  type="file"
+                                />
+                              </label>
+                            </Button>
+                            {qrKey ? (
+                              <Button
+                                onClick={() => qrField.onChange(null)}
+                                size="sm"
+                                type="button"
+                                variant="ghost"
+                              >
+                                移除二维码
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <FormMessage />
+                      </FormItem>
+                    );
+                  }}
                 />
                 <Button
-                  aria-label="删除此链接"
+                  aria-label="删除此平台"
+                  className="mt-0"
                   onClick={() => remove(index)}
                   size="icon"
                   type="button"
@@ -933,9 +1053,16 @@ function SocialLinksSection({
                 </Button>
               </div>
             ))}
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               <Button
-                onClick={() => append({ label: "", url: "" })}
+                disabled={fields.length >= 20}
+                onClick={() =>
+                  append({
+                    platform: SOCIAL_PLATFORMS[0].key,
+                    username: "",
+                    qrKey: null,
+                  })
+                }
                 type="button"
                 variant="outline"
               >

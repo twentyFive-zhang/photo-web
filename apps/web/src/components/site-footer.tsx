@@ -20,18 +20,27 @@ export async function SiteFooter() {
           </a>
         </p>
         {settings.socialLinks.length > 0 && (
-          <div className="flex gap-4">
-            {settings.socialLinks.map((link) => (
-              <a
-                className="transition-colors hover:text-neutral-300"
-                href={link.url}
-                key={link.url}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                {link.label}
-              </a>
-            ))}
+          <div className="flex flex-wrap gap-4">
+            {settings.socialLinks.map((link) =>
+              link.url ? (
+                <a
+                  className="transition-colors hover:text-neutral-300"
+                  href={link.url}
+                  key={`${link.platform}:${link.username}`}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  {link.label} · {link.username}
+                </a>
+              ) : (
+                <span
+                  className="text-neutral-500"
+                  key={`${link.platform}:${link.username}`}
+                >
+                  {link.label} · {link.username}
+                </span>
+              ),
+            )}
           </div>
         )}
       </div>
