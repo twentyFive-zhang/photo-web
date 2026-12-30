@@ -52,24 +52,6 @@ export const publicAlbumSummarySchema = z.object({
 });
 export type PublicAlbumSummary = z.infer<typeof publicAlbumSummarySchema>;
 
-/** 公开专辑详情（专辑页）。 */
-export const publicAlbumSchema = z.object({
-  publicId: z.string(),
-  title: z.string(),
-  description: z.string().nullable(),
-  publishedAt: z.string().nullable(),
-  /** 作者展示名：租户昵称优先、回落用户名；主租户不显示作者标识 → null（ADR 0008）。 */
-  author: z.string().nullable(),
-  photos: z.array(publicPhotoSchema),
-});
-export type PublicAlbum = z.infer<typeof publicAlbumSchema>;
-
-/** 公开精选照片：附所属专辑用于跳转；照片未入任何专辑时 album 为 null。 */
-export const publicFeaturedPhotoSchema = publicPhotoSchema.extend({
-  album: z.object({ publicId: z.string(), title: z.string() }).nullable(),
-});
-export type PublicFeaturedPhoto = z.infer<typeof publicFeaturedPhotoSchema>;
-
 /** 公开社交平台条目（JIANGLIUER-558）：平台 key/label + 用户名 + 生成的主页链接 + 二维码。 */
 export const publicSocialLinkSchema = z.object({
   platform: socialPlatformSchema,
@@ -81,6 +63,26 @@ export const publicSocialLinkSchema = z.object({
   qrUrl: z.string().nullable(),
 });
 export type PublicSocialLink = z.infer<typeof publicSocialLinkSchema>;
+
+/** 公开专辑详情（专辑页）。 */
+export const publicAlbumSchema = z.object({
+  publicId: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  publishedAt: z.string().nullable(),
+  /** 作者展示名：租户昵称优先、回落用户名；主租户不显示作者标识 → null（ADR 0008）。 */
+  author: z.string().nullable(),
+  /** 作者（专辑所属租户）的社交平台（JIANGLIUER-562）；未配置为空数组，前台不占位。 */
+  authorSocialLinks: z.array(publicSocialLinkSchema),
+  photos: z.array(publicPhotoSchema),
+});
+export type PublicAlbum = z.infer<typeof publicAlbumSchema>;
+
+/** 公开精选照片：附所属专辑用于跳转；照片未入任何专辑时 album 为 null。 */
+export const publicFeaturedPhotoSchema = publicPhotoSchema.extend({
+  album: z.object({ publicId: z.string(), title: z.string() }).nullable(),
+});
+export type PublicFeaturedPhoto = z.infer<typeof publicFeaturedPhotoSchema>;
 
 /** 公开站点设置（关于/联系/页头页脚用）；微信二维码已转为完整 URL。 */
 export const publicSiteSettingSchema = z.object({

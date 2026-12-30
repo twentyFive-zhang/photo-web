@@ -63,12 +63,15 @@ enum UserRole {
 /// 删除租户后行保留并写 deletedAt 占位——用户名永久占用不可复用；数据已硬删。
 /// nickname 为展示昵称（ADR 0008 修订，可中文、可为空；空则展示回落 name）。
 model Tenant {
-  id        String    @id @default(cuid())
-  name      String    @unique
-  nickname  String?
-  deletedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id          String    @id @default(cuid())
+  name        String    @unique
+  nickname    String?
+  // 租户个人资料的社交平台（JIANGLIUER-562）：{ platform, username, qrKey }[]
+  // 与站点级 SiteSetting.socialLinks 互不影响；二维码 key 前缀 tenants/<tenantId>/social-qr-
+  socialLinks Json?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
   users       User[]
   photos      Photo[]

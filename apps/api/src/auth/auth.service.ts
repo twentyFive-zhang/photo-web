@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   BadRequestException,
   ConflictException,
@@ -11,18 +12,26 @@ import {
   BOOTSTRAP_ADMIN_PASSWORD,
   BOOTSTRAP_ADMIN_USERNAME,
   type ChangePasswordInput,
+  isTenantSocialQrKey,
   type LoginInput,
   MAIN_TENANT_NAME,
   normalizeInviteCode,
   normalizeLoginUsername,
   normalizeNickname,
+  normalizeSocialLinks,
   type RegisterInput,
+  type SocialLink,
+  type SocialQrUploadResult,
+  type TenantProfile,
+  tenantSocialQrPrefix,
   type UpdateProfileInput,
   type UserRole,
 } from "@photo/shared";
 import { Prisma } from "@prisma/client";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
+// biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
+import { StorageService } from "../storage/storage.service.js";
 import type { RequestUser } from "./current-user.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { InviteService, inviteFailureMessage } from "./invite.service.js";
@@ -36,13 +45,34 @@ const isUniqueViolation = (
   error instanceof Prisma.PrismaClientKnownRequestError &&
   error.code === "P2002";
 
+const SOCIAL_QR_MIME_EXT: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+};
+
+/** 孤儿平台二维码保护期：避免并发标签页刚上传未保存的文件被 GC 误删。 */
+const SOCIAL_QR_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+
+function socialQrKeysOf(links: SocialLink[]): Set<string> {
+  return new Set(
+    links
+      .map((link) => link.qrKey)
+      .filter((key): key is string => key !== null),
+  );
+}
+
 interface UserWithTenant {
   id: string;
   username: string;
   role: UserRole;
   mustChangePassword: boolean;
   tenantId: string;
-  tenant: { name: string; nickname: string | null };
+  tenant: {
+    name: string;
+    nickname: string | null;
+    socialLinks?: unknown;
+  };
 }
 
 function toAuthUser(user: UserWithTenant): AuthUser {
@@ -55,6 +85,13 @@ function toAuthUser(user: UserWithTenant): AuthUser {
     tenantId: user.tenantId,
     tenantName: user.tenant.name,
   };
+}
+
+function toTenantProfile(
+  user: UserWithTenant,
+  socialLinks: SocialLink[],
+): TenantProfile {
+  return { ...toAuthUser(user), socialLinks };
 }
 
 /** 昵称入库值：规范化后空串视为未设置（null）。 */
@@ -71,6 +108,7 @@ export class AuthService implements OnApplicationBootstrap {
     private readonly prisma: PrismaService,
     private readonly sessions: SessionService,
     private readonly invites: InviteService,
+    private readonly storage: StorageService,
   ) {}
 
   /** 启动时执行主租户 admin 引导（空表才建，不覆盖已有账号）。 */
@@ -177,32 +215,185 @@ export class AuthService implements OnApplicationBootstrap {
   }
 
   /**
-   * 修改本人昵称（ADR 0008 修订）：只改当前用户所属租户的 nickname；
-   * 空串 = 清除（存 null，展示回落用户名）。返回更新后的 AuthUser。
+   * 读取本人资料 + 本人租户的社交平台（JIANGLIUER-562）；
+   * 权限由路由层保证：仅登录本人、非 @SuperAdmin、首次改密前不可用。
+   */
+  async getProfile(user: RequestUser): Promise<TenantProfile> {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: user.tenantId },
+      select: { name: true, nickname: true, socialLinks: true },
+    });
+    if (!tenant) {
+      throw new UnauthorizedException("未登录");
+    }
+    return {
+      id: user.id,
+      username: user.username,
+      nickname: tenant.nickname,
+      role: user.role,
+      mustChangePassword: user.mustChangePassword,
+      tenantId: user.tenantId,
+      tenantName: tenant.name,
+      socialLinks: normalizeSocialLinks(tenant.socialLinks),
+    };
+  }
+
+  /**
+   * 修改本人资料（ADR 0008 修订 + JIANGLIUER-562）：只改当前用户所属租户的
+   * nickname 与/或 socialLinks；昵称空串 = 清除（存 null，展示回落用户名）。
+   * 社交平台保存时校验二维码 key 必须属于本租户前缀，并清理被替换/删除的旧二维码。
    * 权限由路由层保证：仅登录本人、非 @SuperAdmin、首次改密前不可用。
    */
   async updateProfile(
     user: RequestUser,
     input: UpdateProfileInput,
-  ): Promise<AuthUser> {
+  ): Promise<TenantProfile> {
     const dbUser = await this.prisma.user.findUnique({
       where: { id: user.id },
-      include: { tenant: { select: { name: true, nickname: true } } },
+      include: {
+        tenant: { select: { name: true, nickname: true, socialLinks: true } },
+      },
     });
     if (!dbUser) {
       throw new UnauthorizedException("未登录");
     }
-    const nickname = storedNickname(input.nickname);
+    const currentLinks = normalizeSocialLinks(dbUser.tenant.socialLinks);
+    const nickname =
+      input.nickname !== undefined
+        ? storedNickname(input.nickname)
+        : dbUser.tenant.nickname;
+    const nextLinks =
+      input.socialLinks !== undefined
+        ? normalizeSocialLinks(input.socialLinks)
+        : currentLinks;
+
+    if (input.socialLinks !== undefined) {
+      for (const link of nextLinks) {
+        if (
+          link.qrKey !== null &&
+          !isTenantSocialQrKey(link.qrKey, dbUser.tenantId)
+        ) {
+          throw new BadRequestException("二维码 key 不属于当前租户");
+        }
+      }
+    }
+
+    const tenantData: {
+      nickname?: string | null;
+      socialLinks?: SocialLink[];
+    } = {};
     if (nickname !== dbUser.tenant.nickname) {
+      tenantData.nickname = nickname;
+    }
+    if (input.socialLinks !== undefined) {
+      tenantData.socialLinks = nextLinks;
+    }
+    if (Object.keys(tenantData).length > 0) {
       await this.prisma.tenant.update({
         where: { id: dbUser.tenantId },
-        data: { nickname },
+        data: tenantData,
       });
     }
-    return toAuthUser({
-      ...dbUser,
-      tenant: { ...dbUser.tenant, nickname },
+
+    if (input.socialLinks !== undefined) {
+      const nextKeys = socialQrKeysOf(nextLinks);
+      const staleKeys = currentLinks
+        .map((link) => link.qrKey)
+        .filter(
+          (key): key is string =>
+            key !== null &&
+            !nextKeys.has(key) &&
+            isTenantSocialQrKey(key, dbUser.tenantId),
+        );
+      if (staleKeys.length > 0) {
+        // best effort：已替换/删除行的旧二维码清理失败不影响保存
+        await this.storage.deleteMany(staleKeys).catch(() => undefined);
+      }
+      await this.cleanupOrphanTenantSocialQr(dbUser.tenantId, nextKeys);
+    }
+
+    return toTenantProfile(
+      { ...dbUser, tenant: { ...dbUser.tenant, nickname } },
+      nextLinks,
+    );
+  }
+
+  /**
+   * 上传本人租户的社交平台二维码（JIANGLIUER-562）：只写 storage（key 带租户前缀
+   * `tenants/<tenantId>/social-qr-<hex>.<ext>`）并返回 key，前端保存资料时持久化。
+   */
+  async uploadSocialQr(
+    user: RequestUser,
+    file: Express.Multer.File,
+  ): Promise<SocialQrUploadResult> {
+    const ext = SOCIAL_QR_MIME_EXT[file.mimetype];
+    if (!ext) {
+      throw new BadRequestException("缺少文件字段 file 或类型不支持");
+    }
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: user.tenantId },
+      select: { socialLinks: true },
     });
+    if (!tenant) {
+      throw new UnauthorizedException("未登录");
+    }
+    const key = `${tenantSocialQrPrefix(user.tenantId)}${randomBytes(6).toString("hex")}.${ext}`;
+    await this.storage.put(key, file.buffer);
+    await this.cleanupOrphanTenantSocialQr(
+      user.tenantId,
+      socialQrKeysOf(normalizeSocialLinks(tenant.socialLinks)),
+    );
+    return { qrKey: key };
+  }
+
+  /**
+   * 清理未保存引用的租户平台二维码（孤儿清理；仅限本人租户前缀，
+   * 已被已保存 socialLinks 引用的 key 不删除）。
+   */
+  async deleteSocialQr(user: RequestUser, qrKey: string): Promise<void> {
+    if (!isTenantSocialQrKey(qrKey, user.tenantId)) {
+      throw new BadRequestException("二维码 key 不属于当前租户");
+    }
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: user.tenantId },
+      select: { socialLinks: true },
+    });
+    if (!tenant) {
+      throw new UnauthorizedException("未登录");
+    }
+    if (socialQrKeysOf(normalizeSocialLinks(tenant.socialLinks)).has(qrKey)) {
+      return;
+    }
+    await this.storage.deleteMany([qrKey]).catch(() => undefined);
+  }
+
+  /**
+   * 兜底扫描本人租户前缀下 `tenants/<tenantId>/social-qr-*` 孤儿对象：
+   * 不在已保存 socialLinks 引用中且超过保护期（1 小时）的删除，best effort。
+   */
+  private async cleanupOrphanTenantSocialQr(
+    tenantId: string,
+    persistedKeys: Set<string>,
+  ): Promise<string[]> {
+    let files: Array<{ key: string; lastModified: Date }>;
+    try {
+      files = await this.storage.list(tenantSocialQrPrefix(tenantId));
+    } catch {
+      return [];
+    }
+    const cutoff = Date.now() - SOCIAL_QR_ORPHAN_GRACE_MS;
+    const orphans = files
+      .filter(
+        (file) =>
+          !persistedKeys.has(file.key) &&
+          file.lastModified.getTime() <= cutoff &&
+          isTenantSocialQrKey(file.key, tenantId),
+      )
+      .map((file) => file.key);
+    if (orphans.length > 0) {
+      await this.storage.deleteMany(orphans).catch(() => undefined);
+    }
+    return orphans;
   }
 
   /**

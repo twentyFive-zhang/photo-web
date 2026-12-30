@@ -18,6 +18,11 @@ import type {
   ReorderPhotosInput,
   UpdateAlbumInput,
 } from "@photo/shared";
+import {
+  buildSocialProfileUrl,
+  normalizeSocialLinks,
+  socialPlatformLabel,
+} from "@photo/shared";
 import { Prisma } from "@prisma/client";
 import { publicAuthorOf } from "../auth/tenant.util.js";
 import { generatePublicId, generateShareToken } from "../common/id.js";
@@ -509,7 +514,7 @@ export class AlbumService {
 
   private publicMembersInclude() {
     return {
-      tenant: { select: { name: true, nickname: true } },
+      tenant: { select: { name: true, nickname: true, socialLinks: true } },
       members: {
         orderBy: { sortOrder: "asc" as const },
         include: {
@@ -530,7 +535,7 @@ export class AlbumService {
     title: string;
     description: string | null;
     publishedAt: Date | null;
-    tenant: { name: string; nickname: string | null };
+    tenant: { name: string; nickname: string | null; socialLinks?: unknown };
     members: {
       sortOrder: number;
       photo: {
@@ -578,12 +583,28 @@ export class AlbumService {
       tags: photo.tags.map(({ tag }) => ({ id: tag.id, name: tag.name })),
     }));
 
+    const authorSocialLinks = normalizeSocialLinks(
+      album.tenant.socialLinks,
+    ).map((link) => {
+      const generatedUrl = buildSocialProfileUrl(link.platform, link.username);
+      const legacyUrl =
+        link.platform === "other" && link.legacyUrl ? link.legacyUrl : null;
+      return {
+        platform: link.platform,
+        label: socialPlatformLabel(link.platform),
+        username: link.username,
+        url: generatedUrl ?? legacyUrl,
+        qrUrl: link.qrKey ? this.storage.publicUrl(link.qrKey) : null,
+      };
+    });
+
     return {
       publicId: album.publicId,
       title: album.title,
       description: album.description,
       publishedAt: album.publishedAt?.toISOString() ?? null,
       author: publicAuthorOf(album.tenant),
+      authorSocialLinks,
       photos,
     };
   }
