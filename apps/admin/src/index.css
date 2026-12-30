@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* 扫描共享聊天组件包（@photo/chat-ui）源码中的类名 */
+@source "../../../packages/chat-ui/src";
+
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
 }
