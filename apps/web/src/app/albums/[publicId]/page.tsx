@@ -1,4 +1,5 @@
 import type { PublicAlbum } from "@photo/shared";
+import { UserRound } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -77,15 +78,27 @@ async function AlbumContent({
       <h1 className="text-4xl font-medium tracking-tight text-neutral-100">
         {album.title}
       </h1>
-      <p className="text-sm text-neutral-500">
-        {album.author ? `作者 @${album.author} · ` : ""}
-        {album.photos.length} 张照片
-        {album.publishedAt
-          ? ` · ${new Date(album.publishedAt).toLocaleDateString("zh-CN")}`
-          : ""}
-      </p>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {album.author && (
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/30 bg-amber-300/10 px-3 py-1 text-sm">
+            <UserRound aria-hidden="true" className="size-3.5 text-amber-300" />
+            <span className="text-xs tracking-wide text-amber-300/80">
+              作者
+            </span>
+            <span className="font-semibold text-amber-50">@{album.author}</span>
+          </span>
+        )}
+        <p className="text-sm text-neutral-500">
+          {album.photos.length} 张照片
+          {album.publishedAt
+            ? ` · ${new Date(album.publishedAt).toLocaleDateString("zh-CN")}`
+            : ""}
+        </p>
+      </div>
       {album.description && (
-        <p className="max-w-2xl text-neutral-400">{album.description}</p>
+        <p className="max-w-2xl whitespace-pre-wrap break-words text-neutral-400">
+          {album.description}
+        </p>
       )}
       <div>
         <CopyLinkButton />

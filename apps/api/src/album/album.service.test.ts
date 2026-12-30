@@ -221,4 +221,33 @@ describe("AlbumService.update 重命名", () => {
       service.update(ALICE, "album-1", { title: "新标题" }),
     ).rejects.toThrow("db down");
   });
+
+  test("更新描述：落库 description，null 清空；超 2000 字被 schema 拒绝", async () => {
+    expect(
+      updateAlbumInputSchema.safeParse({ description: "字".repeat(2000) })
+        .success,
+    ).toBe(true);
+    expect(
+      updateAlbumInputSchema.safeParse({ description: "字".repeat(2001) })
+        .success,
+    ).toBe(false);
+
+    const { service, updateCalls } = makeService(albumRow());
+
+    const updated = await service.update(ALICE, "album-1", {
+      title: "新标题",
+      description: "专辑描述",
+    });
+    expect(updateCalls[0].data).toEqual({
+      title: "新标题",
+      description: "专辑描述",
+    });
+    expect(updated.description).toBe("专辑描述");
+
+    const cleared = await service.update(ALICE, "album-1", {
+      description: null,
+    });
+    expect(updateCalls[1].data).toEqual({ description: null });
+    expect(cleared.description).toBeNull();
+  });
 });
