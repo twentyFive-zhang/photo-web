@@ -127,7 +127,10 @@ function NetdiskBrowser() {
         tasks.some(
           (task) => task.state === "active" || task.state === "waiting",
         ) || clientUploads.length > 0;
-      return busy ? 2_000 : 15_000;
+      if (busy) return 2_000;
+      // 仍有 completed 任务时较短轮询：保证展示约 30s 后自动从面板消失（≤60s）
+      if (tasks.some((task) => task.state === "completed")) return 5_000;
+      return 15_000;
     },
   });
   const syncedFsIds = useMemo(
@@ -292,6 +295,31 @@ function NetdiskBrowser() {
     // 允许再次选择同一文件
     event.target.value = "";
   }
+
+  // 删除已结束的托管上传任务（仅移除队列记录，不影响已上传文件）
+  const deleteUploadTask = useMutation({
+    mutationFn: (taskId: string) =>
+      apiFetch(`/admin/netdisk/uploads/${encodeURIComponent(taskId)}`, {
+        method: "DELETE",
+      }),
+    onSuccess: (_data, taskId) => {
+      // 先本地移除该行（立即消失），再失效重拉队列，避免轮询把旧行带回来
+      queryClient.setQueryData<{ tasks: NetdiskUploadTask[] }>(
+        ["netdisk-uploads"],
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                tasks: prev.tasks.filter((task) => task.id !== taskId),
+              }
+            : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["netdisk-uploads"] });
+      toast.success("已删除上传任务记录");
+    },
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : "删除上传任务失败"),
+  });
 
   // 服务端任务状态翻转 → 提示 + 刷新对应目录（完成后树里可见）
   const prevTaskStatesRef = useRef<Map<string, string>>(new Map());
@@ -512,7 +540,13 @@ function NetdiskBrowser() {
 
         <UploadTasksPanel
           clientUploads={clientUploads}
+          deletingTaskId={
+            deleteUploadTask.isPending
+              ? (deleteUploadTask.variables ?? null)
+              : null
+          }
           tasks={uploadsQuery.data?.tasks ?? []}
+          onDeleteTask={(taskId) => deleteUploadTask.mutate(taskId)}
         />
       </main>
 
@@ -628,8 +662,11 @@ function NetdiskBrowser() {
 function UploadTasksPanel(props: {
   clientUploads: ClientUpload[];
   tasks: NetdiskUploadTask[];
+  /** 正在删除的任务 id（按钮禁用并显示 loading）。 */
+  deletingTaskId: string | null;
+  onDeleteTask: (taskId: string) => void;
 }) {
-  const { clientUploads, tasks } = props;
+  const { clientUploads, tasks, deletingTaskId, onDeleteTask } = props;
   if (clientUploads.length === 0 && tasks.length === 0) {
     return null;
   }
@@ -708,6 +745,24 @@ function UploadTasksPanel(props: {
               >
                 {task.error}
               </span>
+            )}
+            {(task.state === "completed" || task.state === "failed") && (
+              <Button
+                aria-label={`删除上传任务 ${task.filename}`}
+                className="shrink-0"
+                disabled={deletingTaskId === task.id}
+                onClick={() => onDeleteTask(task.id)}
+                size="icon-sm"
+                title="删除任务记录（不影响已上传的文件）"
+                type="button"
+                variant="ghost"
+              >
+                {deletingTaskId === task.id ? (
+                  <Loader2 className="animate-spin" size={12} />
+                ) : (
+                  <Trash2 size={12} />
+                )}
+              </Button>
             )}
           </div>
         ))}

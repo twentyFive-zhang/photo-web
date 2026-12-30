@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { open, unlink } from "node:fs/promises";
 import { InjectQueue } from "@nestjs/bullmq";
-import { Injectable, Logger, type OnModuleInit } from "@nestjs/common";
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  type OnModuleInit,
+} from "@nestjs/common";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ConfigService } from "@nestjs/config";
 import type {
@@ -54,16 +60,56 @@ const BULL_JOB_OPTIONS = {
   removeOnComplete: true,
 };
 
+/** 托管上传任务 jobId 前缀：task.id（列表展示值）= `managed-upload-<taskId>`。 */
+const MANAGED_UPLOAD_JOB_PREFIX = "managed-upload-";
+
 /**
- * 托管上传任务专用选项：完成/失败的任务保留 7 天（页面上看「最近任务状态」），
- * 但限 500 条防失控；照片推送类任务依旧即时清理（它们的可见性走 DB）。
+ * completed 托管上传任务展示时长（秒，JIANGLIUER-552）：完成后面板短暂保留
+ * 以便看到「已完成」，到期自动从队列移除并消失（目标约 30s，上限 ≤60s）。
+ * 队列侧短龄 removeOnComplete + 列表/启动兜底清理双保险（BullMQ 定时清理
+ * 只在有新任务完成时触发，不能单独依赖）。
+ */
+export const MANAGED_UPLOAD_COMPLETED_TTL_SECONDS = 30;
+/** 超龄 completed 判定（毫秒，与上面的秒数一致）。 */
+const MANAGED_UPLOAD_COMPLETED_TTL_MS =
+  MANAGED_UPLOAD_COMPLETED_TTL_SECONDS * 1000;
+
+/** 兜底清理单次扫描的 completed 任务上限（与 removeOnComplete count 对齐）。 */
+const COMPLETED_CLEANUP_SCAN_LIMIT = 500;
+
+/**
+ * 托管上传任务专用选项：completed 仅短暂保留（30s 自动清理，JIANGLIUER-552），
+ * failed 保留 7 天供查看失败原因（仍可手动删除）；照片推送类任务依旧即时清理
+ * （它们的可见性走 DB）。
  */
 const MANAGED_UPLOAD_JOB_OPTIONS = {
   attempts: 3,
   backoff: { type: "exponential" as const, delay: 5_000 },
-  removeOnComplete: { age: 7 * 24 * 3600, count: 500 },
+  removeOnComplete: {
+    age: MANAGED_UPLOAD_COMPLETED_TTL_SECONDS,
+    count: 500,
+  },
   removeOnFail: { age: 7 * 24 * 3600 },
 };
+
+/**
+ * 超龄 completed 托管上传任务判定：按完成时间（缺失时退回创建时间），
+ * 仅对 uploadManaged 任务生效（不碰其他队列任务）。
+ */
+function isExpiredCompletedUpload(
+  job: {
+    data: NetdiskJobPayload;
+    finishedOn?: number;
+    timestamp: number;
+  },
+  now: number,
+): boolean {
+  if (job.data.type !== "uploadManaged") {
+    return false;
+  }
+  const finishedAt = job.finishedOn ?? job.timestamp;
+  return now - finishedAt >= MANAGED_UPLOAD_COMPLETED_TTL_MS;
+}
 
 /**
  * push 任务专用选项：最终失败的任务从 failed 集合移除（removeOnFail）。
@@ -109,9 +155,19 @@ export class NetdiskSyncService implements OnModuleInit {
     private readonly queue: Queue<NetdiskJobPayload>,
   ) {}
 
-  /** 启动时注册每日凌晨扫描的 repeatable 任务（实际执行时再检查开关）。 */
+  /** 启动时注册每日凌晨扫描的 repeatable 任务（实际执行时再检查开关），并清理遗留的旧 completed 托管任务。 */
   async onModuleInit(): Promise<void> {
     await this.enqueueDailyScanRepeatable();
+    try {
+      const removed = await this.pruneExpiredCompletedUploads();
+      if (removed > 0) {
+        this.logger.log(`启动清理超龄 completed 上传任务 ${removed} 条`);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `启动清理超龄 completed 上传任务失败（忽略，列表查询侧仍会兜底）：${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   /**
@@ -255,13 +311,14 @@ export class NetdiskSyncService implements OnModuleInit {
       { type: "uploadManaged", ...input },
       {
         ...MANAGED_UPLOAD_JOB_OPTIONS,
-        jobId: `managed-upload-${input.taskId}`,
+        jobId: `${MANAGED_UPLOAD_JOB_PREFIX}${input.taskId}`,
       },
     );
   }
 
   /** 托管上传任务视图（最近 50 条，页面轮询「后台上传中」状态）。 */
   async listManagedUploads(): Promise<NetdiskUploadTasks> {
+    const now = Date.now();
     const jobs = await this.queue.getJobs(
       ["active", "waiting", "delayed", "failed", "completed"],
       0,
@@ -273,6 +330,14 @@ export class NetdiskSyncService implements OnModuleInit {
         continue;
       }
       const state = await job.getState();
+      if (state === "completed") {
+        // 超龄 completed：过滤出列表并主动移除（兜底 BullMQ 定时清理滞后
+        // 与上线前遗留的旧任务；移除失败也照样隐藏，不让它长期挂着）
+        if (isExpiredCompletedUpload(job, now)) {
+          await job.remove().catch(() => undefined);
+          continue;
+        }
+      }
       tasks.push({
         id: job.id ?? "",
         filename: job.data.filename,
@@ -293,6 +358,60 @@ export class NetdiskSyncService implements OnModuleInit {
     }
     tasks.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     return { tasks: tasks.slice(0, 50) };
+  }
+
+  /**
+   * 清理超龄 completed 托管上传任务（JIANGLIUER-552）：启动与列表查询兜底。
+   * 只移除 uploadManaged 类型的 completed 任务；failed 任务不动（保留失败
+   * 原因，由手动删除清除）；不碰其他队列任务。返回实际受理移除的条数。
+   */
+  private async pruneExpiredCompletedUploads(
+    now = Date.now(),
+  ): Promise<number> {
+    const jobs = await this.queue.getJobs(
+      ["completed"],
+      0,
+      COMPLETED_CLEANUP_SCAN_LIMIT - 1,
+    );
+    let removed = 0;
+    for (const job of jobs) {
+      if (!isExpiredCompletedUpload(job, now)) {
+        continue;
+      }
+      await job.remove().catch(() => undefined);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  /**
+   * 删除已结束的托管上传任务（JIANGLIUER-552）：仅移除 BullMQ 任务记录。
+   * 只认 `uploadManaged` 任务（jobId 前缀 managed-upload-），不误删 push/scan
+   * 等其他队列任务；仅终态 completed/failed 可删，进行中（active/waiting/
+   * delayed 等）拒绝（409）。删除不触碰网盘文件、托管登记（SiteSetting）
+   * 与照片库索引。id 接受列表返回的 task.id（`managed-upload-<taskId>`），
+   * 也兼容裸 taskId（入队响应返回值）。
+   */
+  async removeManagedUpload(id: string): Promise<void> {
+    const jobId = id.startsWith(MANAGED_UPLOAD_JOB_PREFIX)
+      ? id
+      : `${MANAGED_UPLOAD_JOB_PREFIX}${id}`;
+    const job = await this.queue.getJob(jobId);
+    if (job?.data.type !== "uploadManaged") {
+      throw new NotFoundException("上传任务不存在");
+    }
+    const state = await job.getState();
+    if (state !== "completed" && state !== "failed") {
+      throw new ConflictException("任务进行中，无法删除");
+    }
+    try {
+      await job.remove();
+    } catch (error) {
+      // 并发删除/保留期清理：任务已不在队列即视为删除成功，其他错误上抛
+      if (await this.queue.getJob(jobId)) {
+        throw error;
+      }
+    }
   }
 
   /**
