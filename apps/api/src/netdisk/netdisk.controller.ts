@@ -7,6 +7,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -329,6 +330,17 @@ export class NetdiskController {
   @Get("uploads")
   async uploads(): Promise<NetdiskUploadTasks> {
     return this.sync.listManagedUploads();
+  }
+
+  /**
+   * 删除已结束的托管上传任务（JIANGLIUER-552）：:id 即列表返回的 task.id。
+   * 仅移除队列任务记录，不影响已上传文件、托管登记与照片索引；
+   * 进行中任务 409，不存在/非托管任务 404。
+   */
+  @Delete("uploads/:id")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteUpload(@Param("id") id: string): Promise<void> {
+    await this.sync.removeManagedUpload(id);
   }
 
   private async removeTempFile(path: string): Promise<void> {

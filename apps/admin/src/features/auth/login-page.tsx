@@ -14,7 +14,7 @@ import {
   verifyInviteInputSchema,
 } from "@photo/shared";
 import { useMutation } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { LogIn, Ticket, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
@@ -38,6 +38,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { parseInviteCodeFromSearch } from "@/lib/invite-link";
 import { Redirect } from "@/lib/redirect";
 import { cleanupDifyChatWidget } from "@/lib/use-dify-chat-widget";
 
@@ -48,7 +49,13 @@ function landingPath(user: AuthUser): "/change-password" | "/albums" {
 /** 后台登录页（ADR 0008）：账号密码登录 + 两步邀请码注册同页切换。 */
 export function LoginPage() {
   const { user, isLoading } = useAuth();
-  const [mode, setMode] = useState<"login" | "register">("login");
+  // 邀请链接 `/admin/login?code=<邀请码>`（JIANGLIUER-551）：自动切到邀请码注册并预填；
+  // 缺失或非法 code（parseInviteCodeFromSearch 返回 null）保持默认登录页。
+  const searchStr = useLocation({ select: (location) => location.searchStr });
+  const inviteCode = parseInviteCodeFromSearch(searchStr);
+  const [mode, setMode] = useState<"login" | "register">(() =>
+    inviteCode ? "register" : "login",
+  );
 
   // 登录页不展示聊天助手：未登录时兜底清理气泡/脚本/配置（ADR 0009），
   // 登出、登出竞态、会话失效等路径统一在此清理，确保登录页无气泡残留。
@@ -106,7 +113,11 @@ export function LoginPage() {
             </button>
           </div>
 
-          {mode === "login" ? <LoginForm /> : <RegisterForm />}
+          {mode === "login" ? (
+            <LoginForm />
+          ) : (
+            <RegisterForm initialCode={inviteCode} />
+          )}
         </CardContent>
       </Card>
     </main>
@@ -187,7 +198,7 @@ function LoginForm() {
 }
 
 /** 注册两步：输入邀请码 → 后端校验 → 输入用户名 + 密码 → 创建租户并自动登录。 */
-function RegisterForm() {
+function RegisterForm({ initialCode }: { initialCode: string | null }) {
   const { setUser } = useAuth();
   const navigate = useNavigate();
   const [verified, setVerified] = useState<{
@@ -196,7 +207,7 @@ function RegisterForm() {
   } | null>(null);
 
   if (!verified) {
-    return <InviteStep onVerified={setVerified} />;
+    return <InviteStep initialCode={initialCode} onVerified={setVerified} />;
   }
   return (
     <AccountStep
@@ -213,14 +224,17 @@ function RegisterForm() {
 }
 
 function InviteStep({
+  initialCode,
   onVerified,
 }: {
+  /** 来自 `/admin/login?code=` 的预填邀请码（已规范化）；无则为空。 */
+  initialCode: string | null;
   onVerified: (value: { code: string; expiresAt: string }) => void;
 }) {
   const [serverError, setServerError] = useState<string | null>(null);
   const form = useForm<VerifyInviteInput>({
     resolver: zodResolver(verifyInviteInputSchema),
-    defaultValues: { code: "" },
+    defaultValues: { code: initialCode ?? "" },
   });
 
   const mutation = useMutation({
