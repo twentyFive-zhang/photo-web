@@ -8,7 +8,12 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const SCOPED_DIRS = ["apps/admin/src", "apps/web/src", "apps/web/app"];
+const SCOPED_DIRS = [
+  "apps/admin/src",
+  "apps/web/src",
+  "apps/web/app",
+  "packages/chat-ui/src",
+];
 
 const offenders: string[] = [];
 let checked = 0;

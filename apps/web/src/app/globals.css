@@ -1,6 +1,9 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+/* 扫描共享聊天组件包（@photo/chat-ui）源码中的类名 */
+@source "../../../../packages/chat-ui/src";
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {

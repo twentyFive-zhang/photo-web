@@ -34,6 +34,8 @@ const envSchema = z.object({
   CDN_BASE_URL: z.string().default("/media"),
   // 本地磁盘存储根目录（相对 API 进程 cwd）；生产 COS 部署后仅作上传暂存
   STORAGE_DIR: z.string().default("var/storage"),
+  // 聊天消息保留天数（每日清理超过该天数的消息；默认 30，JIANGLIUER-567）
+  CHAT_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
 });
 
 export type Env = z.infer<typeof envSchema>;

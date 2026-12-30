@@ -14,6 +14,7 @@ import { AlbumDetailPage } from "./features/albums/album-detail-page";
 import { AlbumsPage } from "./features/albums/albums-page";
 import { ChangePasswordPage } from "./features/auth/change-password-page";
 import { LoginPage } from "./features/auth/login-page";
+import { ChatManagementPage } from "./features/chat/chat-management-page";
 import { FeaturedPage } from "./features/featured/featured-page";
 import { InvitesPage } from "./features/invites/invites-page";
 import { NetdiskPage } from "./features/netdisk/netdisk-page";
@@ -149,6 +150,12 @@ const usersRoute = createRoute({
   component: UsersPage,
 });
 
+const chatRoute = createRoute({
+  getParentRoute: () => superLayout,
+  path: "/chat",
+  component: ChatManagementPage,
+});
+
 const featuredRoute = createRoute({
   getParentRoute: () => superLayout,
   path: "/featured",
@@ -179,6 +186,7 @@ const routeTree = rootRoute.addChildren([
     superLayout.addChildren([
       photosRoute,
       usersRoute,
+      chatRoute,
       featuredRoute,
       netdiskRoute,
       settingsRoute,

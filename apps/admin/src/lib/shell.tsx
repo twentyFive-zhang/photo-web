@@ -1,3 +1,4 @@
+import { ChatWidget } from "@photo/chat-ui";
 import {
   displayNameOf,
   type PhotoDepth,
@@ -11,6 +12,7 @@ import {
   Images,
   KeyRound,
   LogOut,
+  MessagesSquare,
   Settings,
   Star,
   Ticket,
@@ -88,6 +90,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
                   <Users size={15} />
                   用户管理
                 </Link>
+                <Link className={NAV_LINK_CLASS} to="/chat">
+                  <MessagesSquare size={15} />
+                  聊天管理
+                </Link>
                 <Link className={NAV_LINK_CLASS} to="/settings">
                   <Settings size={15} />
                   站点设置
@@ -130,6 +136,19 @@ export function AdminShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       {children}
+      {user && (
+        <ChatWidget
+          apiBase=""
+          identity={{
+            kind: "user",
+            userId: user.id,
+            displayName: displayNameOf(user.nickname, user.username),
+            canModerate: isSuperAdmin,
+          }}
+          position="bottom-left"
+          room="admin"
+        />
+      )}
     </div>
   );
 }
