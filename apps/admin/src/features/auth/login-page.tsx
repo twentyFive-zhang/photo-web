@@ -74,7 +74,7 @@ export function LoginPage() {
       <Card className="w-full max-w-sm">
         <CardHeader>
           <CardTitle className="text-base text-neutral-100">
-            江流儿摄影后台
+            江流儿的奇奇怪怪收集站后台
           </CardTitle>
           <CardDescription>登录后管理你的专辑与照片。</CardDescription>
         </CardHeader>
