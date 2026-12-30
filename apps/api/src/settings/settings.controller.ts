@@ -2,18 +2,25 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Put,
   UploadedFile,
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import type {
+  DeleteSocialQrInput,
   SiteSetting,
   SocialQrUploadResult,
   UpdateSiteSettingInput,
 } from "@photo/shared";
-import { updateSiteSettingInputSchema } from "@photo/shared";
+import {
+  deleteSocialQrInputSchema,
+  updateSiteSettingInputSchema,
+} from "@photo/shared";
 import { SuperAdmin } from "../auth/current-user.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -63,5 +70,18 @@ export class SettingsController {
       throw new BadRequestException("缺少文件字段 file 或类型不支持");
     }
     return this.settingsService.uploadSocialQr(file);
+  }
+
+  /**
+   * 清理未保存引用的平台二维码对象（孤儿清理）：替换/移除/离开页面时前端调用；
+   * 已被已保存 socialLinks 引用的 key 不删除。
+   */
+  @Delete("social-qr")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteSocialQr(
+    @Body(new ZodValidationPipe(deleteSocialQrInputSchema))
+    body: DeleteSocialQrInput,
+  ): Promise<void> {
+    await this.settingsService.deleteSocialQr(body.qrKey);
   }
 }

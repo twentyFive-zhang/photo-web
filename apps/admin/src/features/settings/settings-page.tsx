@@ -24,7 +24,7 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFieldArray, useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -875,6 +875,15 @@ function BasicSection({
   );
 }
 
+/** 删除尚未保存引用的平台二维码对象（孤儿清理；服务端会跳过已被保存引用的 key）。 */
+function deleteSocialQrRequest(qrKey: string): Promise<void> {
+  return apiFetch<void>("/admin/settings/social-qr", {
+    method: "DELETE",
+    body: JSON.stringify({ qrKey }),
+    keepalive: true,
+  });
+}
+
 function SocialLinksSection({
   initial,
   onSave,
@@ -894,6 +903,28 @@ function SocialLinksSection({
     control: form.control,
     name: "links",
   });
+  /** 本会话上传、尚未（确认）保存的二维码 key；替换/移除/卸载时清理，避免孤儿对象。 */
+  const uploadedKeysRef = useRef<Set<string>>(new Set());
+  const unmountedRef = useRef(false);
+
+  const deleteUploadedQr = (qrKey: string | null | undefined) => {
+    if (!qrKey || !uploadedKeysRef.current.has(qrKey)) return;
+    uploadedKeysRef.current.delete(qrKey);
+    void deleteSocialQrRequest(qrKey).catch(() => undefined);
+  };
+
+  useEffect(() => {
+    const uploadedKeys = uploadedKeysRef.current;
+    return () => {
+      unmountedRef.current = true;
+      const keys = [...uploadedKeys];
+      uploadedKeys.clear();
+      for (const qrKey of keys) {
+        // 已保存的 key 服务端会跳过删除；未保存的在这里兜底清理
+        void deleteSocialQrRequest(qrKey).catch(() => undefined);
+      }
+    };
+  }, []);
 
   const uploadQrMutation = useMutation({
     mutationFn: ({ file }: { index: number; file: File }) => {
@@ -905,9 +936,23 @@ function SocialLinksSection({
       });
     },
     onSuccess: (result, { index }) => {
+      if (unmountedRef.current) {
+        // 上传返回前页面已卸载/保存完成：刚上传的对象未被引用的直接清理
+        void deleteSocialQrRequest(result.qrKey).catch(() => undefined);
+        return;
+      }
+      const links = form.getValues("links");
+      if (index >= links.length) {
+        // 等待上传期间该行已被删除：直接清理刚上传的对象
+        void deleteSocialQrRequest(result.qrKey).catch(() => undefined);
+        return;
+      }
+      const previousKey = links[index]?.qrKey;
       form.setValue(`links.${index}.qrKey`, result.qrKey, {
         shouldDirty: true,
       });
+      uploadedKeysRef.current.add(result.qrKey);
+      deleteUploadedQr(previousKey);
       toast.success("平台二维码已上传，保存后生效");
     },
     onError: (err: Error) => toast.error(err.message),
@@ -1026,7 +1071,12 @@ function SocialLinksSection({
                             </Button>
                             {qrKey ? (
                               <Button
-                                onClick={() => qrField.onChange(null)}
+                                disabled={uploading}
+                                onClick={() => {
+                                  const currentKey = qrField.value;
+                                  qrField.onChange(null);
+                                  deleteUploadedQr(currentKey);
+                                }}
                                 size="sm"
                                 type="button"
                                 variant="ghost"
@@ -1044,7 +1094,12 @@ function SocialLinksSection({
                 <Button
                   aria-label="删除此平台"
                   className="mt-0"
-                  onClick={() => remove(index)}
+                  disabled={uploadQrMutation.isPending}
+                  onClick={() => {
+                    const qrKey = form.getValues(`links.${index}.qrKey`);
+                    remove(index);
+                    deleteUploadedQr(qrKey);
+                  }}
                   size="icon"
                   type="button"
                   variant="outline"
