@@ -23,7 +23,7 @@ import { UserService } from "./user.service.js";
  * 真 Nest 应用（真路由 + 真 AuthGuard + 真 ThrottlerGuard + 真控制器/服务），
  * 只把 Prisma / Redis session / Storage 换成内存假体，不碰数据库与 Redis。
  * 覆盖：bootstrap、登录/cookie/登出、限速 5 次/分钟/IP、强制改密与踢其他 session、
- * 邀请码生命周期（生成/校验/一次性/过期/撤销/上限/归属）、两步注册、租户隔离的用户管理、
+ * 邀请码生命周期（生成/校验/一码多人/过期/撤销/上限/归属）、两步注册、租户隔离的用户管理、
  * 超管专属路由 403、禁用/重置密码/删除（用户名永久占位）。
  */
 
@@ -52,11 +52,17 @@ interface FakeInvite {
   id: string;
   code: string;
   createdById: string;
-  usedById: string | null;
-  usedAt: Date | null;
   revokedAt: Date | null;
   expiresAt: Date;
   createdAt: Date;
+}
+
+interface FakeRedemption {
+  id: string;
+  inviteId: string;
+  userId: string | null;
+  tenantId: string;
+  usedAt: Date;
 }
 
 interface FakePhotoRow {
@@ -92,6 +98,7 @@ class InMemoryPrisma {
   tenants: FakeTenant[] = [];
   users: FakeUser[] = [];
   invites: FakeInvite[] = [];
+  redemptions: FakeRedemption[] = [];
   photos: FakePhotoRow[] = [];
   albums: { id: string; tenantId: string }[] = [];
   tags: { id: string; tenantId: string }[] = [];
@@ -166,23 +173,30 @@ class InMemoryPrisma {
 
   private hydrateInvite(invite: FakeInvite) {
     const creator = this.users.find((item) => item.id === invite.createdById);
-    const usedBy = invite.usedById
-      ? this.users.find((item) => item.id === invite.usedById)
-      : undefined;
     const nicknameOf = (user: FakeUser | undefined) =>
       this.tenants.find((item) => item.id === user?.tenantId)?.nickname ?? null;
+    const redemptions = this.redemptions
+      .filter((item) => item.inviteId === invite.id)
+      .sort((a, b) => a.usedAt.getTime() - b.usedAt.getTime())
+      .map((redemption) => {
+        const tenant = this.tenants.find(
+          (item) => item.id === redemption.tenantId,
+        );
+        return {
+          ...redemption,
+          tenant: {
+            name: tenant?.name ?? "",
+            nickname: tenant?.nickname ?? null,
+          },
+        };
+      });
     return {
       ...invite,
       createdBy: {
         username: creator?.username ?? "",
         tenant: { nickname: nicknameOf(creator) },
       },
-      usedBy: usedBy
-        ? {
-            username: usedBy.username,
-            tenant: { nickname: nicknameOf(usedBy) },
-          }
-        : null,
+      redemptions,
     };
   }
 
@@ -271,11 +285,29 @@ class InMemoryPrisma {
     },
     deleteMany: async (args: FindArgs) => {
       const where = args.where ?? {};
-      const before = this.users.length;
-      this.users = this.users.filter((item) =>
-        where.tenantId ? item.tenantId !== where.tenantId : false,
+      const removedIds = this.users
+        .filter((item) =>
+          where.tenantId ? item.tenantId === where.tenantId : false,
+        )
+        .map((item) => item.id);
+      this.users = this.users.filter((item) => !removedIds.includes(item.id));
+      // 模拟 DB 外键：用户被删 → 其创建的邀请码级联删除（兑换记录随之级联）；
+      // 其作为兑换人的记录 userId 置空（SetNull），租户行保留 → 仍可展示租户名
+      const removedInviteIds = this.invites
+        .filter((item) => removedIds.includes(item.createdById))
+        .map((item) => item.id);
+      this.invites = this.invites.filter(
+        (item) => !removedInviteIds.includes(item.id),
       );
-      return { count: before - this.users.length };
+      this.redemptions = this.redemptions.filter(
+        (item) => !removedInviteIds.includes(item.inviteId),
+      );
+      for (const redemption of this.redemptions) {
+        if (redemption.userId && removedIds.includes(redemption.userId)) {
+          redemption.userId = null;
+        }
+      }
+      return { count: removedIds.length };
     },
   };
 
@@ -284,9 +316,6 @@ class InMemoryPrisma {
       const where = args.where ?? {};
       return this.invites.filter((invite) => {
         if (where.createdById && invite.createdById !== where.createdById) {
-          return false;
-        }
-        if (where.usedAt === null && invite.usedAt !== null) {
           return false;
         }
         if (where.revokedAt === null && invite.revokedAt !== null) {
@@ -325,8 +354,6 @@ class InMemoryPrisma {
         id: this.nextId("invite"),
         code,
         createdById: data.createdById as string,
-        usedById: (data.usedById as string | undefined) ?? null,
-        usedAt: (data.usedAt as Date | undefined) ?? null,
         revokedAt: (data.revokedAt as Date | undefined) ?? null,
         expiresAt: data.expiresAt as Date,
         createdAt: new Date(),
@@ -343,28 +370,38 @@ class InMemoryPrisma {
       Object.assign(invite, args.data ?? {});
       return this.hydrateInvite(invite);
     },
-    updateMany: async (args: FindArgs) => {
-      const where = args.where ?? {};
+  };
+
+  inviteRedemption = {
+    create: async (args: FindArgs) => {
       const data = args.data ?? {};
-      let count = 0;
-      for (const invite of this.invites) {
-        if (where.id && invite.id !== where.id) {
-          continue;
-        }
-        if (where.usedAt === null && invite.usedAt !== null) {
-          continue;
-        }
-        if (where.revokedAt === null && invite.revokedAt !== null) {
-          continue;
-        }
-        const expiresAt = where.expiresAt as { gt?: Date } | undefined;
-        if (expiresAt?.gt && !dateGt(invite.expiresAt, expiresAt.gt)) {
-          continue;
-        }
-        Object.assign(invite, data);
-        count += 1;
+      const inviteId = data.inviteId as string;
+      const userId = (data.userId as string | undefined) ?? null;
+      const tenantId = data.tenantId as string;
+      if (
+        userId !== null &&
+        this.redemptions.some(
+          (item) => item.inviteId === inviteId && item.userId === userId,
+        )
+      ) {
+        p2002();
       }
-      return { count };
+      if (
+        this.redemptions.some(
+          (item) => item.inviteId === inviteId && item.tenantId === tenantId,
+        )
+      ) {
+        p2002();
+      }
+      const redemption: FakeRedemption = {
+        id: this.nextId("redemption"),
+        inviteId,
+        userId,
+        tenantId,
+        usedAt: (data.usedAt as Date | undefined) ?? new Date(),
+      };
+      this.redemptions.push(redemption);
+      return { ...redemption };
     },
   };
 
@@ -859,7 +896,7 @@ describe("首次登录强制改密", () => {
 });
 
 describe("邀请码生命周期与两步注册", () => {
-  test("生成 → 校验 → 注册自动登录 → 一次性消费 → 撤销/过期/无效错误", async () => {
+  test("生成 → 校验 → 注册自动登录 → 一码多人 → 撤销/过期/无效错误", async () => {
     const fake = new InMemoryPrisma();
     const tenant = fake.seedTenant("admin");
     await fake.seedUser({
@@ -899,14 +936,19 @@ describe("邀请码生命周期与两步注册", () => {
     expect(ttlMs).toBeGreaterThan(6.9 * 24 * 3600 * 1000);
     expect(ttlMs).toBeLessThanOrEqual(7 * 24 * 3600 * 1000);
 
-    // 列表显示状态 / 使用人 / 过期时间
+    // 列表显示状态 / 已对应租户 / 过期时间
     const list = await call("/admin/invites", { cookie: adminCookie });
     expect(list.status).toBe(200);
     const listed = (
-      list.data as { code: string; usedByUsername: string | null }[]
+      list.data as {
+        code: string;
+        status: string;
+        tenants: { name: string; nickname: string | null; usedAt: string }[];
+      }[]
     ).find((item) => item.code === invite.code);
     expect(listed).toBeDefined();
-    expect(listed?.usedByUsername).toBeNull();
+    expect(listed?.status).toBe("UNUSED");
+    expect(listed?.tenants).toEqual([]);
 
     // 第一步：校验邀请码（大小写宽容）
     const verify = await call("/admin/auth/verify-invite", {
@@ -919,7 +961,7 @@ describe("邀请码生命周期与两步注册", () => {
       expiresAt: invite.expiresAt,
     });
 
-    // 第二步：注册 → 创建独立租户 + 账号 + 自动登录 cookie
+    // 第二步：注册 → 创建独立租户 + 账号 + 兑换记录 + 自动登录 cookie
     const registered = await call("/admin/auth/register", {
       method: "POST",
       body: { code: invite.code, username: "Bob_01", password: "bobpass1" },
@@ -946,41 +988,90 @@ describe("邀请码生命周期与两步注册", () => {
     expect(bobMe.status).toBe(200);
     expect(authUser(bobMe.data).username).toBe("bob_01");
 
-    // 邀请码一次性：已使用时状态变为 USED + 使用人
+    // 一码多人：已有人使用时状态变为 USED + 已对应租户，但仍可继续使用
     const listAfterUse = await call("/admin/invites", { cookie: adminCookie });
     const usedInvite = (
       listAfterUse.data as {
         code: string;
         status: string;
-        usedByUsername: string | null;
-        usedByNickname: string | null;
+        tenants: { name: string; nickname: string | null; usedAt: string }[];
       }[]
     ).find((item) => item.code === invite.code);
     expect(usedInvite?.status).toBe("USED");
-    expect(usedInvite?.usedByUsername).toBe("bob_01");
-    expect(usedInvite?.usedByNickname).toBeNull();
+    expect(usedInvite?.tenants).toHaveLength(1);
+    expect(usedInvite?.tenants[0].name).toBe("bob_01");
+    expect(usedInvite?.tenants[0].nickname).toBeNull();
 
     const verifyUsed = await call("/admin/auth/verify-invite", {
       method: "POST",
       body: { code: invite.code },
     });
-    expect(verifyUsed.status).toBe(400);
-    expect((verifyUsed.data as { message: string }).message).toBe(
-      "邀请码已使用",
-    );
-    const registerUsed = await call("/admin/auth/register", {
+    expect(verifyUsed.status).toBe(200);
+
+    // 同一邀请码第二个新用户继续注册成功（独立租户）+ 新增第二条兑换记录
+    const carolReg = await call("/admin/auth/register", {
       method: "POST",
-      body: { code: invite.code, username: "carol", password: "carolpass1" },
+      body: {
+        code: invite.code,
+        username: "carol",
+        nickname: "小明",
+        password: "carolpass1",
+      },
     });
-    expect(registerUsed.status).toBe(400);
-    expect((registerUsed.data as { message: string }).message).toBe(
-      "邀请码已使用",
-    );
+    expect(carolReg.status).toBe(201);
+    expect(authUser(carolReg.data).tenantName).toBe("carol");
+    const listAfterSecond = await call("/admin/invites", {
+      cookie: adminCookie,
+    });
+    const multiInvite = (
+      listAfterSecond.data as {
+        code: string;
+        status: string;
+        tenants: { name: string; nickname: string | null; usedAt: string }[];
+      }[]
+    ).find((item) => item.code === invite.code);
+    expect(multiInvite?.status).toBe("USED");
+    expect(multiInvite?.tenants.map((tenant) => tenant.name)).toEqual([
+      "bob_01",
+      "carol",
+    ]);
+    expect(multiInvite?.tenants.map((tenant) => tenant.nickname)).toEqual([
+      null,
+      "小明",
+    ]);
+    const usedTimes =
+      multiInvite?.tenants.map((tenant) => Date.parse(tenant.usedAt)) ?? [];
+    expect(usedTimes[0]).toBeLessThanOrEqual(usedTimes[1]);
+
+    // 已使用的邀请码可撤销；撤销后新注册被拒、已有租户不受影响
     const revokeUsed = await call(`/admin/invites/${invite.id}/revoke`, {
       method: "POST",
       cookie: adminCookie,
     });
-    expect(revokeUsed.status).toBe(409);
+    expect(revokeUsed.status).toBe(200);
+    expect((revokeUsed.data as { status: string }).status).toBe("REVOKED");
+    const verifyAfterRevoke = await call("/admin/auth/verify-invite", {
+      method: "POST",
+      body: { code: invite.code },
+    });
+    expect(verifyAfterRevoke.status).toBe(400);
+    expect((verifyAfterRevoke.data as { message: string }).message).toBe(
+      "邀请码已撤销",
+    );
+    const registerAfterRevoke = await call("/admin/auth/register", {
+      method: "POST",
+      body: { code: invite.code, username: "dave", password: "carolpass1" },
+    });
+    expect(registerAfterRevoke.status).toBe(400);
+    expect((registerAfterRevoke.data as { message: string }).message).toBe(
+      "邀请码已撤销",
+    );
+    expect(
+      (await call("/admin/auth/me", { cookie: carolReg.cookie })).status,
+    ).toBe(200);
+    expect(
+      (await call("/admin/auth/me", { cookie: registered.cookie })).status,
+    ).toBe(200);
 
     // 无效邀请码
     const verifyInvalid = await call("/admin/auth/verify-invite", {
@@ -1051,7 +1142,7 @@ describe("邀请码生命周期与两步注册", () => {
     await app.close();
   });
 
-  test("每人同时最多 10 张未使用；普通用户只看/只撤自己的，超管看全部", async () => {
+  test("每人同时最多 10 张可用（未撤销且未过期）；普通用户只看/只撤自己的，超管看全部", async () => {
     const fake = new InMemoryPrisma();
     const tenant = fake.seedTenant("admin");
     await fake.seedUser({
@@ -1097,6 +1188,42 @@ describe("邀请码生命周期与两步注册", () => {
     expect(overflow.status).toBe(400);
     expect((overflow.data as { message: string }).message).toContain("10");
 
+    // 已有人使用过的邀请码仍计入「可用」：用它注册新用户后仍不能超过 10 张
+    const bobInvites = await call("/admin/invites", { cookie: bobCookie });
+    const firstCode = (bobInvites.data as { id: string; code: string }[]).find(
+      (item) => item.id === bobInviteIds[0],
+    )?.code;
+    const registeredViaBob = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: firstCode,
+        username: "invitee_1",
+        password: "validpass1",
+      },
+    });
+    expect(registeredViaBob.status).toBe(201);
+    const stillFull = await call("/admin/invites", {
+      method: "POST",
+      cookie: bobCookie,
+    });
+    expect(stillFull.status).toBe(400);
+
+    // 撤销一张后释放配额（已撤销的码不再计入），可再生成一张
+    const revokeToFree = await call(
+      `/admin/invites/${bobInviteIds[1]}/revoke`,
+      {
+        method: "POST",
+        cookie: bobCookie,
+      },
+    );
+    expect(revokeToFree.status).toBe(200);
+    const afterRevoke = await call("/admin/invites", {
+      method: "POST",
+      cookie: bobCookie,
+    });
+    expect(afterRevoke.status).toBe(201);
+    bobInviteIds.push((afterRevoke.data as { id: string }).id);
+
     // admin 单独生成一张
     const adminInvite = await call("/admin/invites", {
       method: "POST",
@@ -1104,9 +1231,9 @@ describe("邀请码生命周期与两步注册", () => {
     });
     const adminInviteId = (adminInvite.data as { id: string }).id;
 
-    // bob 列表：只有自己的（10 张）；admin 列表：全部（11 张）
+    // bob 列表：只有自己的（11 张，含 1 张已撤销）；admin 列表：全部（12 张）
     const bobList = await call("/admin/invites", { cookie: bobCookie });
-    expect((bobList.data as unknown[]).length).toBe(10);
+    expect((bobList.data as unknown[]).length).toBe(11);
     expect(
       (bobList.data as { createdByUsername: string }[]).every(
         (item) => item.createdByUsername === "bob_01",
@@ -1114,7 +1241,7 @@ describe("邀请码生命周期与两步注册", () => {
     ).toBe(true);
 
     const adminList = await call("/admin/invites", { cookie: adminCookie });
-    expect((adminList.data as unknown[]).length).toBe(11);
+    expect((adminList.data as unknown[]).length).toBe(12);
 
     // bob 不能撤销 admin 的邀请码（按不存在处理 404）
     const crossRevoke = await call(`/admin/invites/${adminInviteId}/revoke`, {
@@ -1123,7 +1250,7 @@ describe("邀请码生命周期与两步注册", () => {
     });
     expect(crossRevoke.status).toBe(404);
 
-    // admin 可撤销 bob 的邀请码
+    // admin 可撤销 bob 的邀请码（含已被注册使用的）
     const superRevoke = await call(`/admin/invites/${bobInviteIds[0]}/revoke`, {
       method: "POST",
       cookie: adminCookie,
@@ -1183,7 +1310,7 @@ describe("邀请码生命周期与两步注册", () => {
     });
     expect(badPassword.status).toBe(400);
 
-    // 昵称非法同样 400（保留名 admin / 零宽字符 / 超长），不消费邀请码
+    // 昵称非法同样 400（保留名 admin / 零宽字符 / 超长），不新增兑换记录
     for (const nickname of ["admin", "ADMIN", "小\u200B明", "😀".repeat(21)]) {
       const badNickname = await call("/admin/auth/register", {
         method: "POST",
@@ -1197,12 +1324,186 @@ describe("邀请码生命周期与两步注册", () => {
       expect(badNickname.status).toBe(400);
     }
 
-    // 失败的注册不消费邀请码：仍可用同一邀请码成功注册
+    // 失败的注册不新增兑换记录：仍可用同一邀请码成功注册
     const ok = await call("/admin/auth/register", {
       method: "POST",
       body: { code, username: "newuser", password: "validpass1" },
     });
     expect(ok.status).toBe(201);
+
+    await app.close();
+  });
+  test("状态优先级：REVOKED > EXPIRED > USED > UNUSED；过期后已使用码不可再注册", async () => {
+    const fake = new InMemoryPrisma();
+    const tenant = fake.seedTenant("admin");
+    await fake.seedUser({
+      username: "admin",
+      password: "adminpass",
+      role: "super_admin",
+      tenantId: tenant.id,
+    });
+    const { app, call } = await createApp(fake);
+    const adminLogin = await call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "admin", password: "adminpass" },
+    });
+    const adminCookie = adminLogin.cookie;
+
+    const created = await call("/admin/invites", {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    const invite = created.data as { id: string; code: string };
+    const reg = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: invite.code,
+        username: "alice",
+        password: "validpass1",
+      },
+    });
+    expect(reg.status).toBe(201);
+    const findListed = async () => {
+      const list = await call("/admin/invites", { cookie: adminCookie });
+      return (
+        list.data as {
+          code: string;
+          status: string;
+          tenants: { name: string }[];
+        }[]
+      ).find((item) => item.code === invite.code);
+    };
+    expect((await findListed())?.status).toBe("USED");
+
+    // 过期：EXPIRED 优先于 USED，即使已有兑换记录
+    const stored = fake.invites.find((item) => item.id === invite.id);
+    if (stored) {
+      stored.expiresAt = new Date(Date.now() - 1000);
+    }
+    expect((await findListed())?.status).toBe("EXPIRED");
+    const verifyExpired = await call("/admin/auth/verify-invite", {
+      method: "POST",
+      body: { code: invite.code },
+    });
+    expect(verifyExpired.status).toBe(400);
+    expect((verifyExpired.data as { message: string }).message).toBe(
+      "邀请码已过期",
+    );
+    const registerExpired = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: invite.code,
+        username: "bob_02",
+        password: "validpass1",
+      },
+    });
+    expect(registerExpired.status).toBe(400);
+    expect((registerExpired.data as { message: string }).message).toBe(
+      "邀请码已过期",
+    );
+
+    // 已过期的码仍可撤销；REVOKED 优先于 EXPIRED / USED；重复撤销幂等
+    const revoked = await call(`/admin/invites/${invite.id}/revoke`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(revoked.status).toBe(200);
+    expect((revoked.data as { status: string }).status).toBe("REVOKED");
+    expect((await findListed())?.status).toBe("REVOKED");
+    const revokedAgain = await call(`/admin/invites/${invite.id}/revoke`, {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    expect(revokedAgain.status).toBe(200);
+    expect((revokedAgain.data as { status: string }).status).toBe("REVOKED");
+
+    await app.close();
+  });
+
+  test("删除租户/用户：其兑换记录保留租户名展示（userId 置空）；其创建的邀请码及兑换记录级联删除", async () => {
+    const fake = new InMemoryPrisma();
+    const tenant = fake.seedTenant("admin");
+    await fake.seedUser({
+      username: "admin",
+      password: "adminpass",
+      role: "super_admin",
+      tenantId: tenant.id,
+    });
+    const { app, call } = await createApp(fake);
+    const adminLogin = await call("/admin/auth/login", {
+      method: "POST",
+      body: { username: "admin", password: "adminpass" },
+    });
+    const adminCookie = adminLogin.cookie;
+
+    const adminInviteRes = await call("/admin/invites", {
+      method: "POST",
+      cookie: adminCookie,
+    });
+    const adminInvite = adminInviteRes.data as { id: string; code: string };
+    const bobReg = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: adminInvite.code,
+        username: "bob_02",
+        nickname: "小明",
+        password: "validpass1",
+      },
+    });
+    expect(bobReg.status).toBe(201);
+    const bob = authUser(bobReg.data);
+
+    // bob_02 自己创建的邀请码 + 其兑换记录（carol 注册）
+    const bobInviteRes = await call("/admin/invites", {
+      method: "POST",
+      cookie: bobReg.cookie,
+    });
+    expect(bobInviteRes.status).toBe(201);
+    const bobInvite = bobInviteRes.data as { id: string; code: string };
+    const carolReg = await call("/admin/auth/register", {
+      method: "POST",
+      body: {
+        code: bobInvite.code,
+        username: "carol",
+        password: "validpass1",
+      },
+    });
+    expect(carolReg.status).toBe(201);
+
+    // 超管删除 bob_02（硬删用户/租户数据，租户行保留占位）
+    const removed = await call(`/admin/users/${bob.id}`, {
+      method: "DELETE",
+      cookie: adminCookie,
+      body: { confirmUsername: "bob_02" },
+    });
+    expect(removed.status).toBe(204);
+
+    // admin 的邀请码仍可正常列出：已对应租户保留 bob_02（含昵称），userId 置空不报错
+    const list = await call("/admin/invites", { cookie: adminCookie });
+    expect(list.status).toBe(200);
+    const rows = list.data as {
+      code: string;
+      status: string;
+      tenants: { name: string; nickname: string | null }[];
+    }[];
+    const kept = rows.find((item) => item.code === adminInvite.code);
+    expect(kept?.status).toBe("USED");
+    expect(kept?.tenants).toHaveLength(1);
+    expect(kept?.tenants[0].name).toBe("bob_02");
+    expect(kept?.tenants[0].nickname).toBe("小明");
+    const storedRedemption = fake.redemptions.find(
+      (item) => item.inviteId === adminInvite.id,
+    );
+    expect(storedRedemption?.userId).toBeNull();
+
+    // bob_02 创建的邀请码随其级联删除（含 carol 的兑换记录）；carol 账号不受影响
+    expect(rows.find((item) => item.code === bobInvite.code)).toBeUndefined();
+    expect(
+      fake.redemptions.some((item) => item.inviteId === bobInvite.id),
+    ).toBe(false);
+    expect(
+      (await call("/admin/auth/me", { cookie: carolReg.cookie })).status,
+    ).toBe(200);
 
     await app.close();
   });
@@ -1274,21 +1575,21 @@ describe("租户昵称（ADR 0008 修订）", () => {
     expect(login.status).toBe(200);
     expect(authUser(login.data).nickname).toBe("小明");
 
-    // 邀请码列表：使用人昵称 + 创建人（admin）昵称为 null
+    // 邀请码列表：已对应租户带租户名 + 昵称；创建人（admin）昵称为 null
     const invites = await call("/admin/invites", { cookie: adminCookie });
     const used = (
       invites.data as {
         code: string;
         createdByUsername: string;
         createdByNickname: string | null;
-        usedByUsername: string | null;
-        usedByNickname: string | null;
+        tenants: { name: string; nickname: string | null; usedAt: string }[];
       }[]
     ).find((item) => item.code === code1);
     expect(used?.createdByUsername).toBe("admin");
     expect(used?.createdByNickname).toBeNull();
-    expect(used?.usedByUsername).toBe("bob_01");
-    expect(used?.usedByNickname).toBe("小明");
+    expect(used?.tenants).toHaveLength(1);
+    expect(used?.tenants[0].name).toBe("bob_01");
+    expect(used?.tenants[0].nickname).toBe("小明");
 
     // 超管用户列表带昵称
     const users = await call("/admin/users", { cookie: adminCookie });
@@ -1368,7 +1669,7 @@ describe("租户昵称（ADR 0008 修订）", () => {
       expect(res.status).toBe(400);
     }
 
-    // 校验失败不消费邀请码：同一邀请码仍可成功注册
+    // 校验失败不新增兑换记录：同一邀请码仍可成功注册
     const ok = await call("/admin/auth/register", {
       method: "POST",
       body: {

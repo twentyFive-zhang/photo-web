@@ -47,7 +47,7 @@ function ProfileForm() {
     onSuccess: (updated) => {
       setUser(updated);
       form.reset({ nickname: updated.nickname ?? "" });
-      // 照片/专辑/邀请码/用户列表里的所有者与使用人展示名随昵称变化
+      // 照片/专辑/邀请码/用户列表里的所有者与已对应租户展示名随昵称变化
       void queryClient.invalidateQueries();
       toast.success(
         updated.nickname ? "昵称已保存" : "已清除昵称，将显示用户名",

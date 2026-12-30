@@ -1,7 +1,6 @@
 import { randomInt } from "node:crypto";
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -31,12 +30,16 @@ const inviteInclude = {
   createdBy: {
     select: { username: true, tenant: { select: { nickname: true } } },
   },
-  usedBy: {
-    select: { username: true, tenant: { select: { nickname: true } } },
+  redemptions: {
+    orderBy: { usedAt: "asc" },
+    select: {
+      usedAt: true,
+      tenant: { select: { name: true, nickname: true } },
+    },
   },
 } satisfies Prisma.InviteCodeInclude;
 
-type InviteWithUsers = Prisma.InviteCodeGetPayload<{
+type InviteWithRelations = Prisma.InviteCodeGetPayload<{
   include: typeof inviteInclude;
 }>;
 
@@ -48,28 +51,31 @@ export function generateInviteCode(): string {
   return code;
 }
 
-/** 邀请码状态：已撤销 / 已使用 / 已过期 / 未使用。 */
+/**
+ * 邀请码状态（优先级 REVOKED > EXPIRED > USED > UNUSED）：
+ * 已撤销 / 已过期 / 已使用（已有 ≥1 条兑换记录，但仍可继续使用）/ 未使用。
+ */
 export function inviteStatusOf(
   invite: {
     revokedAt: Date | null;
-    usedAt: Date | null;
     expiresAt: Date;
+    redemptions: ReadonlyArray<unknown>;
   },
   now: Date = new Date(),
 ): InviteStatus {
   if (invite.revokedAt) {
     return "REVOKED";
   }
-  if (invite.usedAt) {
-    return "USED";
-  }
   if (invite.expiresAt.getTime() <= now.getTime()) {
     return "EXPIRED";
+  }
+  if (invite.redemptions.length > 0) {
+    return "USED";
   }
   return "UNUSED";
 }
 
-function toInvite(invite: InviteWithUsers): Invite {
+function toInvite(invite: InviteWithRelations): Invite {
   return {
     id: invite.id,
     code: invite.code,
@@ -77,20 +83,21 @@ function toInvite(invite: InviteWithUsers): Invite {
     createdById: invite.createdById,
     createdByUsername: invite.createdBy.username,
     createdByNickname: invite.createdBy.tenant.nickname,
-    usedByUsername: invite.usedBy?.username ?? null,
-    usedByNickname: invite.usedBy?.tenant.nickname ?? null,
+    tenants: invite.redemptions.map((redemption) => ({
+      name: redemption.tenant.name,
+      nickname: redemption.tenant.nickname,
+      usedAt: redemption.usedAt.toISOString(),
+    })),
     expiresAt: invite.expiresAt.toISOString(),
-    usedAt: invite.usedAt?.toISOString() ?? null,
     revokedAt: invite.revokedAt?.toISOString() ?? null,
     createdAt: invite.createdAt.toISOString(),
   };
 }
 
-/** 邀请码不可用时的具体原因文案（无效/已撤销/已使用/已过期）。 */
+/** 邀请码不可用时的具体原因文案（无效/已撤销/已过期）；已有人使用不再阻断。 */
 export function inviteFailureMessage(
   invite: {
     revokedAt: Date | null;
-    usedAt: Date | null;
     expiresAt: Date;
   } | null,
   now: Date = new Date(),
@@ -98,36 +105,32 @@ export function inviteFailureMessage(
   if (!invite) {
     return "邀请码无效";
   }
-  switch (inviteStatusOf(invite, now)) {
-    case "REVOKED":
-      return "邀请码已撤销";
-    case "USED":
-      return "邀请码已使用";
-    case "EXPIRED":
-      return "邀请码已过期";
-    default:
-      return null;
+  if (invite.revokedAt) {
+    return "邀请码已撤销";
   }
+  if (invite.expiresAt.getTime() <= now.getTime()) {
+    return "邀请码已过期";
+  }
+  return null;
 }
 
 @Injectable()
 export class InviteService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** 生成邀请码：每人同时最多 10 张未使用（未使用/未撤销/未过期）。 */
+  /** 生成邀请码：每人同时最多 10 张可用（未撤销且未过期；已被使用过仍计入）。 */
   async create(user: RequestUser): Promise<Invite> {
     const now = new Date();
     const activeCount = await this.prisma.inviteCode.count({
       where: {
         createdById: user.id,
-        usedAt: null,
         revokedAt: null,
         expiresAt: { gt: now },
       },
     });
     if (activeCount >= INVITE_MAX_ACTIVE_PER_USER) {
       throw new BadRequestException(
-        `同时最多 ${INVITE_MAX_ACTIVE_PER_USER} 张未使用邀请码`,
+        `同时最多 ${INVITE_MAX_ACTIVE_PER_USER} 张可用邀请码`,
       );
     }
     const expiresAt = new Date(now.getTime() + INVITE_TTL_MS);
@@ -161,7 +164,11 @@ export class InviteService {
     return rows.map(toInvite);
   }
 
-  /** 撤销：普通用户只能撤销自己的；超管可撤销全部。已使用不可撤销。 */
+  /**
+   * 撤销：普通用户只能撤销自己的；超管可撤销全部。
+   * 任何未撤销的邀请码均可撤销（含已有人使用过的）；撤销后不再能被新用户使用，
+   * 已注册租户不受影响。重复撤销幂等返回。
+   */
   async revoke(user: RequestUser, id: string): Promise<Invite> {
     const invite = await this.prisma.inviteCode.findUnique({
       where: { id },
@@ -172,9 +179,6 @@ export class InviteService {
       (user.role !== "super_admin" && invite.createdById !== user.id)
     ) {
       throw new NotFoundException("邀请码不存在");
-    }
-    if (invite.usedAt) {
-      throw new ConflictException("邀请码已使用，无法撤销");
     }
     if (invite.revokedAt) {
       return toInvite(invite);
@@ -187,14 +191,14 @@ export class InviteService {
     return toInvite(updated);
   }
 
-  /** 校验邀请码可用性（无效/已撤销/已使用/已过期抛 400）；可用返回记录。 */
+  /** 校验邀请码可用性（无效/已撤销/已过期抛 400）；可用返回记录。 */
   async assertUsable(
     rawCode: string,
   ): Promise<{ id: string; expiresAt: Date }> {
     const code = normalizeInviteCode(rawCode);
     const invite = await this.prisma.inviteCode.findUnique({
       where: { code },
-      select: { id: true, expiresAt: true, usedAt: true, revokedAt: true },
+      select: { id: true, expiresAt: true, revokedAt: true },
     });
     const message = inviteFailureMessage(invite);
     if (message || !invite) {
