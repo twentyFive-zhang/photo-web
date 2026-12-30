@@ -120,14 +120,16 @@ export function InvitesPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>邀请码</TableHead>
-                <TableHead>二维码</TableHead>
-                <TableHead>状态</TableHead>
-                <TableHead>创建人</TableHead>
-                <TableHead>已对应租户</TableHead>
-                <TableHead>过期时间</TableHead>
-                <TableHead>创建时间</TableHead>
-                <TableHead className="text-right">操作</TableHead>
+                <TableHead className="whitespace-nowrap">邀请码</TableHead>
+                <TableHead className="whitespace-nowrap">二维码</TableHead>
+                <TableHead className="whitespace-nowrap">状态</TableHead>
+                <TableHead className="whitespace-nowrap">创建人</TableHead>
+                <TableHead className="whitespace-nowrap">已对应租户</TableHead>
+                <TableHead className="whitespace-nowrap">过期时间</TableHead>
+                <TableHead className="whitespace-nowrap">创建时间</TableHead>
+                <TableHead className="whitespace-nowrap text-right">
+                  操作
+                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -138,13 +140,14 @@ export function InvitesPage() {
                 );
                 return (
                   <TableRow key={invite.id}>
-                    <TableCell>
+                    <TableCell className="whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <code className="font-mono tracking-widest text-neutral-100">
                           {invite.code}
                         </code>
                         <Button
                           aria-label={`复制邀请码 ${invite.code}`}
+                          className="shrink-0"
                           onClick={async () => {
                             if (await copyText(invite.code)) {
                               toast.success("邀请码已复制");
@@ -158,7 +161,12 @@ export function InvitesPage() {
                         >
                           <Copy size={13} />
                         </Button>
-                        <Button asChild size="icon" variant="ghost">
+                        <Button
+                          asChild
+                          className="shrink-0"
+                          size="icon"
+                          variant="ghost"
+                        >
                           <a
                             aria-label={`打开邀请码 ${invite.code} 注册链接`}
                             href={registerUrl}
@@ -184,11 +192,14 @@ export function InvitesPage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <Badge variant={STATUS_VARIANT[invite.status]}>
+                      <Badge
+                        className="whitespace-nowrap"
+                        variant={STATUS_VARIANT[invite.status]}
+                      >
                         {STATUS_LABEL[invite.status]}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-neutral-400">
+                    <TableCell className="whitespace-nowrap text-neutral-400">
                       {displayNameOf(
                         invite.createdByNickname,
                         invite.createdByUsername,
@@ -220,13 +231,13 @@ export function InvitesPage() {
                         </div>
                       )}
                     </TableCell>
-                    <TableCell className="text-neutral-400">
+                    <TableCell className="whitespace-nowrap text-neutral-400">
                       {formatTime(invite.expiresAt)}
                     </TableCell>
-                    <TableCell className="text-neutral-400">
+                    <TableCell className="whitespace-nowrap text-neutral-400">
                       {formatTime(invite.createdAt)}
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="whitespace-nowrap text-right">
                       {invite.status !== "REVOKED" && (
                         <Button
                           disabled={revokeMutation.isPending}
