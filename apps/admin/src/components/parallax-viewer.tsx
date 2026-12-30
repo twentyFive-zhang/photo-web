@@ -7,6 +7,8 @@ import type {
 import {
   DEFAULT_PARALLAX_PARAMS,
   parallaxActiveRenderer,
+  parallaxStackBase,
+  resolveParallaxLayerPlan,
   resolvePhotoParallax,
 } from "@photo/shared";
 import { configure } from "img-auto-parallax";
@@ -14,6 +16,7 @@ import { X } from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -30,6 +33,24 @@ configure({ cacheModel: "cache-api" });
 
 const TRIGGER_MODES = ["hover", "gyro", "scroll"] as const;
 
+/** 叠层开启时底层只允许 background/flat；其余值（image/foreground）归一为 background。 */
+function normalizeParallaxValues(
+  values: ResolvedPhotoParallax,
+): ResolvedPhotoParallax {
+  if (!values.layered) {
+    return values;
+  }
+  const base = parallaxStackBase(values.layer);
+  return base === values.layer ? values : { ...values, layer: base };
+}
+
+interface TrackedParallax {
+  key: string;
+  renderer: ParallaxActiveRenderer;
+  /** 当前源是否已确认 WebGPU 就绪（error/unsupported/ready 非 webgpu 置假；loading/static 保持）。 */
+  webgpuConfirmed: boolean;
+}
+
 export interface ParallaxViewerProps {
   src: string;
   /** 展示图原始宽高（用于点击空白关闭时计算 object-contain 渲染矩形）。 */
@@ -38,6 +59,10 @@ export interface ParallaxViewerProps {
   /** READY 且有 key 时为预计算深度图 URL；否则 null（走在线 WebGPU 估计）。 */
   depthSrc: string | null;
   alt: string;
+  /** 锁屏叠层内容层：标题 / EXIF 摘要 / 说明（与公开端查看器一致）。 */
+  title?: string | null;
+  exif?: string | null;
+  caption?: string | null;
   depthStatus: DepthStatus | null;
   depthError: string | null;
   params?: PhotoParallax | null;
@@ -194,10 +219,12 @@ function SegmentedControl<T extends string>({
 
 /**
  * 后台全屏视差查看器：预计算深度图（src-depth）或在线 WebGPU 估计（无 src-depth）；
- * 两条分支都带 cache-model="cache-api"，模块顶层另以 configure({ cacheModel: "cache-api" })
- * 兜底 React 19 切换分支时的属性顺序（元素级属性仍优先）；右侧/底部调参面板可实时调
- * 全部 14 项 motion / look 参数、保存参数、恢复默认与重算深度。锁滚动、Esc/遮罩/按钮关闭、
- * 点击照片外空白关闭（照片本体不关）、「关闭效果」切静态大图。
+ * 两分支统一带 cache-model="cache-api"，模块顶层另以 configure({ cacheModel: "cache-api" })
+ * 兜底 React 19 属性顺序（元素级属性仍优先）；右侧/底部调参面板可实时调
+ * 全部 15 项 motion / look / layered 参数、保存参数、恢复默认与重算深度。锁滚动、
+ * Esc/遮罩/按钮关闭、点击照片外空白关闭（照片本体不关）、「关闭效果」切静态大图。
+ * 锁屏叠层开启且 WebGPU 就绪时渲染三层：底层（background/flat）+ 标题/EXIF/说明内容层 +
+ * foreground 前景；未就绪 / WebGL / 无 WebGPU 回退整图 image 层。
  */
 export function ParallaxViewer({
   src,
@@ -205,6 +232,9 @@ export function ParallaxViewer({
   height,
   depthSrc,
   alt,
+  title,
+  exif,
+  caption,
   depthStatus,
   depthError,
   params,
@@ -216,23 +246,31 @@ export function ParallaxViewer({
 }: ParallaxViewerProps) {
   const [effectEnabled, setEffectEnabled] = useState(true);
   const [values, setValues] = useState<ResolvedPhotoParallax>(() =>
-    resolvePhotoParallax(params),
+    normalizeParallaxValues(resolvePhotoParallax(params)),
   );
   const [fallbackState, setFallbackState] = useState<
     "error" | "unsupported" | null
   >(null);
   const disabled = values.disabled;
   const sourceKey = `${src}\u0000${depthSrc ?? ""}\u0000${disabled ? "1" : "0"}\u0000${effectEnabled ? "1" : "0"}`;
-  const [trackedRenderer, setTrackedRenderer] = useState<{
-    key: string;
-    renderer: ParallaxActiveRenderer;
-  }>(() => ({ key: sourceKey, renderer: "static" }));
+  const [trackedRenderer, setTrackedRenderer] = useState<TrackedParallax>(
+    () => ({ key: sourceKey, renderer: "static", webgpuConfirmed: false }),
+  );
+  const sourceMatches = trackedRenderer.key === sourceKey;
   const activeRenderer =
-    disabled || !effectEnabled || trackedRenderer.key !== sourceKey
+    disabled || !effectEnabled || !sourceMatches
       ? "static"
       : trackedRenderer.renderer;
+  const webgpuConfirmed =
+    !disabled &&
+    effectEnabled &&
+    sourceMatches &&
+    trackedRenderer.webgpuConfirmed;
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const parallaxRef = useRef<HTMLElement>(null);
+  const [parallaxEl, setParallaxEl] = useState<HTMLElement | null>(null);
+  const parallaxRef = useCallback((element: HTMLElement | null) => {
+    setParallaxEl(element);
+  }, []);
   const imageAreaRef = useRef<HTMLDivElement | null>(null);
   const pointerStartRef = useRef<Point | null>(null);
 
@@ -262,35 +300,79 @@ export function ParallaxViewer({
   // 监听自定义元素状态：parallax-ready 清除提示并按 data-renderer 判定实际后端；
   // parallax-error / unsupported / webgl 回退时回落 static（非 image 层自动回退 image）；
   // MutationObserver 捕获 #hibernate / disabled 等不派发事件的静默 state 变化；
+  // webgpuConfirmed 为当前源的粘性确认（ready+webgpu 置真，error/unsupported/ready 非 webgpu 置假，
+  // loading/static 保持），使叠层切换 / 重载 / 休眠期间不会在 single 与 stack 间来回抖动；
   // disabled 或 src/depthSrc 变化通过 sourceKey 在当次渲染立即回落 static，并重挂监听。
   // biome-ignore lint/correctness/useExhaustiveDependencies: disabled/depthSrc/src 变化时重新挂监听并重读 dataset.state
   useEffect(() => {
-    const setRenderer = (next: ParallaxActiveRenderer) => {
-      setTrackedRenderer((current) =>
-        current.key === sourceKey && current.renderer === next
-          ? current
-          : { key: sourceKey, renderer: next },
-      );
+    const updateTracker = (
+      state: string | null | undefined,
+      rendererValue: string | null | undefined,
+    ) => {
+      setTrackedRenderer((current) => {
+        const sameKey = current.key === sourceKey;
+        const nextRenderer = parallaxActiveRenderer(
+          state,
+          rendererValue,
+          disabled,
+        );
+        let nextConfirmed = sameKey ? current.webgpuConfirmed : false;
+        if (state === "ready") {
+          nextConfirmed = nextRenderer === "webgpu";
+        } else if (state === "error" || state === "unsupported") {
+          nextConfirmed = false;
+        }
+        if (
+          sameKey &&
+          current.renderer === nextRenderer &&
+          current.webgpuConfirmed === nextConfirmed
+        ) {
+          return current;
+        }
+        return {
+          key: sourceKey,
+          renderer: nextRenderer,
+          webgpuConfirmed: nextConfirmed,
+        };
+      });
     };
     if (!effectEnabled) {
-      setRenderer("static");
+      setTrackedRenderer((current) =>
+        current.key === sourceKey &&
+        current.renderer === "static" &&
+        !current.webgpuConfirmed
+          ? current
+          : { key: sourceKey, renderer: "static", webgpuConfirmed: false },
+      );
       return;
     }
-    const element = parallaxRef.current;
+    const element = parallaxEl;
     if (!element) return;
     setFallbackState(null);
-    setRenderer("static");
+    setTrackedRenderer((current) => {
+      const sameKey = current.key === sourceKey;
+      const nextConfirmed = sameKey ? current.webgpuConfirmed : false;
+      if (
+        sameKey &&
+        current.renderer === "static" &&
+        current.webgpuConfirmed === nextConfirmed
+      ) {
+        return current;
+      }
+      return {
+        key: sourceKey,
+        renderer: "static",
+        webgpuConfirmed: nextConfirmed,
+      };
+    });
 
     const readActiveRenderer = () => {
       const statsRenderer = (
         element as HTMLElement & { stats?: { renderer?: string } }
       ).stats?.renderer;
-      setRenderer(
-        parallaxActiveRenderer(
-          element.dataset.state,
-          element.dataset.renderer ?? statsRenderer,
-          disabled,
-        ),
+      updateTracker(
+        element.dataset.state,
+        element.dataset.renderer ?? statsRenderer,
       );
     };
     const handleReady = () => {
@@ -302,7 +384,11 @@ export function ParallaxViewer({
       setFallbackState(
         detail?.state === "unsupported" ? "unsupported" : "error",
       );
-      setRenderer("static");
+      setTrackedRenderer({
+        key: sourceKey,
+        renderer: "static",
+        webgpuConfirmed: false,
+      });
     };
     const readDatasetState = () => {
       const state = element.dataset.state;
@@ -325,13 +411,25 @@ export function ParallaxViewer({
       element.removeEventListener("parallax-ready", handleReady);
       element.removeEventListener("parallax-error", handleError);
     };
-  }, [disabled, depthSrc, effectEnabled, sourceKey, src]);
+  }, [disabled, depthSrc, effectEnabled, parallaxEl, sourceKey, src]);
 
   function updateParam<K extends keyof ResolvedPhotoParallax>(
     key: K,
     value: ResolvedPhotoParallax[K],
   ) {
     setValues((current) => ({ ...current, [key]: value }));
+  }
+
+  /** 开启叠层时把底层归一到 background/flat；关闭时保留当前层。 */
+  function toggleLayered() {
+    setValues((current) => {
+      const layered = !current.layered;
+      return {
+        ...current,
+        layered,
+        layer: layered ? parallaxStackBase(current.layer) : current.layer,
+      };
+    });
   }
 
   function toggleTrigger(mode: (typeof TRIGGER_MODES)[number]) {
@@ -399,7 +497,25 @@ export function ParallaxViewer({
     }
   }
 
-  const parallaxAttrs = adminParallaxAttrs(values, activeRenderer);
+  const plan = resolveParallaxLayerPlan(values, {
+    activeRenderer,
+    webgpuConfirmed,
+  });
+  const stacked = plan.mode === "stack";
+  const primaryAttrs = adminParallaxAttrs(values, activeRenderer, {
+    layer: stacked ? plan.base : plan.layer,
+    stack: stacked,
+  });
+  const foregroundAttrs = stacked
+    ? adminParallaxAttrs(values, activeRenderer, {
+        layer: "foreground",
+        stack: true,
+      })
+    : null;
+  const hasContent = Boolean(title || exif || caption);
+  const primaryClassName = stacked
+    ? "absolute inset-0 block h-full w-full object-contain"
+    : "block h-full w-full object-contain";
 
   const fallbackMessage =
     depthSrc !== null
@@ -453,42 +569,44 @@ export function ParallaxViewer({
           <div className="relative h-full w-full" ref={imageAreaRef}>
             {effectEnabled ? (
               <>
-                {depthSrc !== null ? (
-                  <img-auto-parallax
-                    {...parallaxAttrs}
+                <img-auto-parallax
+                  {...primaryAttrs}
+                  alt={alt}
+                  cache-model="cache-api"
+                  className={primaryClassName}
+                  ref={parallaxRef}
+                  src={src}
+                  src-depth={depthSrc ?? undefined}
+                >
+                  {/* 自定义元素尚未升级时兜底；升级后由 Shadow DOM 接管。
+                      无预计算深度图时走在线 WebGPU 估计；cache-model 恒定存在避开属性顺序问题 */}
+                  {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
+                  <img
                     alt={alt}
-                    cache-model="cache-api"
                     className="block h-full w-full object-contain"
-                    ref={parallaxRef}
                     src={src}
-                    src-depth={depthSrc}
-                  >
-                    {/* 自定义元素尚未升级时兜底；升级后由 Shadow DOM 接管 */}
-                    {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
-                    <img
-                      alt={alt}
-                      className="block h-full w-full object-contain"
-                      src={src}
-                    />
-                  </img-auto-parallax>
-                ) : (
+                  />
+                </img-auto-parallax>
+                {stacked && hasContent && (
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-1 px-4 pb-4 text-center text-xs text-neutral-200 [text-shadow:0_1px_3px_rgb(0_0_0/0.8)]">
+                    {title && (
+                      <p className="text-sm font-medium text-neutral-100">
+                        {title}
+                      </p>
+                    )}
+                    {exif && <p>{exif}</p>}
+                    {caption && <p>{caption}</p>}
+                  </div>
+                )}
+                {stacked && foregroundAttrs && (
                   <img-auto-parallax
-                    {...parallaxAttrs}
-                    alt={alt}
+                    {...foregroundAttrs}
+                    alt=""
                     cache-model="cache-api"
-                    className="block h-full w-full object-contain"
-                    ref={parallaxRef}
+                    className="absolute inset-0 block h-full w-full object-contain"
                     src={src}
-                  >
-                    {/* 无预计算深度图：在线 WebGPU 估计；模型字节经 Cache API 跨页复用。
-                        cache-model 在预计算分支也保留，React 19 切换分支时属性恒定存在 */}
-                    {/* biome-ignore lint/performance/noImgElement: 图 URL 来自 API rendition（本地 /media），不走 next/image 优化 */}
-                    <img
-                      alt={alt}
-                      className="block h-full w-full object-contain"
-                      src={src}
-                    />
-                  </img-auto-parallax>
+                    src-depth={depthSrc ?? undefined}
+                  />
                 )}
                 {fallbackState && (
                   <p
@@ -658,17 +776,41 @@ export function ParallaxViewer({
                 ]}
                 value={values.focusBlurOn}
               />
+              <div className="flex items-center justify-between gap-3">
+                <span>
+                  锁屏叠层 layered
+                  <span className="ml-1.5 text-[11px] text-neutral-500">
+                    仅 WebGPU
+                  </span>
+                </span>
+                <button
+                  aria-pressed={values.layered}
+                  className={segmentClass(values.layered)}
+                  disabled={savePending}
+                  onClick={toggleLayered}
+                  type="button"
+                >
+                  {values.layered ? "已开启" : "未开启"}
+                </button>
+              </div>
               <SegmentedControl
                 disabled={savePending}
                 hint="仅 WebGPU"
-                label="图层 layer"
+                label={values.layered ? "底层 layer（叠层）" : "图层 layer"}
                 onChange={(value) => updateParam("layer", value)}
-                options={[
-                  { value: "image", label: "image" },
-                  { value: "foreground", label: "foreground" },
-                  { value: "flat", label: "flat" },
-                  { value: "background", label: "background" },
-                ]}
+                options={
+                  values.layered
+                    ? ([
+                        { value: "background", label: "background" },
+                        { value: "flat", label: "flat" },
+                      ] as const)
+                    : ([
+                        { value: "image", label: "image" },
+                        { value: "foreground", label: "foreground" },
+                        { value: "flat", label: "flat" },
+                        { value: "background", label: "background" },
+                      ] as const)
+                }
                 value={values.layer}
               />
               <RangeControl
@@ -684,9 +826,10 @@ export function ParallaxViewer({
               />
               <p className="text-[11px] leading-relaxed text-neutral-500">
                 非 image 层仅 WebGPU 生效，无 WebGPU / 未就绪自动回退为 image
-                层；foreground 为透明前景抠图（无独立静态回退，本实现会回退到
-                image 层），flat/background
-                为单层分层、完整锁屏效果需多层叠加；cutoff 仅非 image 层 /
+                层。锁屏叠层开启时渲染三层：底层（background 按各自深度移动 /
+                flat 与前景同步）+ 照片标题 / EXIF / 说明内容层 + foreground
+                前景，前景主体压在文字之上并随指针 / 陀螺仪移动；叠层 同样仅
+                WebGPU 生效，未就绪自动回退整图 image 层；cutoff 仅非 image 层 /
                 WebGPU 生效。
               </p>
 

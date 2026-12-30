@@ -159,10 +159,11 @@ export const photoParallaxSchema = z.object({
   disabled: z.boolean().nullable(),
   cutoff: z.number().min(0).max(1).nullable().optional(),
   layer: parallaxLayerSchema.nullable().optional(),
+  layered: z.boolean().nullable().optional(),
 });
 export type PhotoParallax = z.infer<typeof photoParallaxSchema>;
 
-/** PATCH 内部形状：14 键全部可选可 null（值域校验带范围提示）。 */
+/** PATCH 内部形状：15 键全部可选可 null（值域校验带范围提示）。 */
 export const photoParallaxUpdateSchema = z.object({
   strength: z
     .number()
@@ -213,10 +214,11 @@ export const photoParallaxUpdateSchema = z.object({
     .nullable()
     .optional(),
   layer: parallaxLayerSchema.nullable().optional(),
+  layered: z.boolean().nullable().optional(),
 });
 export type PhotoParallaxUpdate = z.infer<typeof photoParallaxUpdateSchema>;
 
-/** 逐键取默认值后的 14 项实际生效参数。 */
+/** 逐键取默认值后的 15 项实际生效参数。 */
 export type ResolvedPhotoParallax = {
   [K in keyof PhotoParallax]-?: NonNullable<PhotoParallax[K]>;
 };
@@ -237,6 +239,7 @@ export const DEFAULT_PARALLAX_PARAMS: ResolvedPhotoParallax = {
   disabled: false,
   cutoff: 0.6,
   layer: "image",
+  layered: false,
 };
 
 /** 稀疏参数逐键 `??` 合并默认值（0 / false 是合法值，不能用 `||`）。 */
@@ -259,6 +262,7 @@ export function resolvePhotoParallax(
     disabled: params?.disabled ?? DEFAULT_PARALLAX_PARAMS.disabled,
     cutoff: params?.cutoff ?? 0.6,
     layer: params?.layer ?? "image",
+    layered: params?.layered ?? false,
   };
 }
 
@@ -297,6 +301,72 @@ export function parallaxActiveRenderer(
     return "webgl";
   }
   return "static";
+}
+
+/** 锁屏叠层底层可选值：background 按各自深度移动，flat 与前景同步移动。 */
+export type ParallaxStackBase = "background" | "flat";
+
+/** 叠层模式底层：flat 保留，其余（image/foreground/缺省）归一为 background。 */
+export function parallaxStackBase(
+  layer: ParallaxLayer | null | undefined,
+): ParallaxStackBase {
+  return layer === "flat" ? "flat" : "background";
+}
+
+/** 渲染图层计划：单元素单层，或锁屏叠层（底层 + 内容 + 前景）。 */
+export type ParallaxLayerPlan =
+  | { mode: "single"; layer: ParallaxLayer }
+  | { mode: "stack"; base: ParallaxStackBase };
+
+/**
+ * 解析渲染图层计划：
+ * - `layered` 开启且已确认 WebGPU 就绪（未禁用）→ 锁屏叠层（底层 background/flat）；
+ * - 叠层未确认（loading/WebGL/static/无 WebGPU）或未开启 → 单元素，
+ *   非 image 层按 `effectiveParallaxLayer` 门控，叠层未就绪一律回退 image 层。
+ */
+export function resolveParallaxLayerPlan(
+  params:
+    | Partial<Pick<PhotoParallax, "layered" | "layer" | "disabled">>
+    | null
+    | undefined,
+  renderer: {
+    activeRenderer?: ParallaxActiveRenderer | null;
+    webgpuConfirmed?: boolean;
+  } = {},
+): ParallaxLayerPlan {
+  const layer = params?.layer ?? "image";
+  const disabled = params?.disabled === true;
+  if (params?.layered === true) {
+    if (!disabled && renderer.webgpuConfirmed === true) {
+      return { mode: "stack", base: parallaxStackBase(layer) };
+    }
+    return { mode: "single", layer: "image" };
+  }
+  return {
+    mode: "single",
+    layer: effectiveParallaxLayer(layer, renderer.activeRenderer, disabled),
+  };
+}
+
+/**
+ * EXIF 摘要行（相机 · 镜头 · 焦距 · 光圈 · 快门 · ISO）；
+ * 无有效字段返回 null。公开端与后台视差内容层共用。
+ */
+export function formatExifLine(
+  exif: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!exif) {
+    return null;
+  }
+  const parts = [
+    exif.camera,
+    exif.lens,
+    exif.focalLength,
+    exif.aperture,
+    exif.shutter,
+    typeof exif.iso === "number" ? `ISO ${exif.iso}` : null,
+  ].filter((part): part is string => typeof part === "string" && part !== "");
+  return parts.join(" · ") || null;
 }
 
 /** 解析 DB JSONB 稀疏参数：非对象 → {}；逐键校验，合法键保留，非法 / 未知键丢弃。 */

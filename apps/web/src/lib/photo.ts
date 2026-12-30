@@ -1,4 +1,8 @@
-import type { PublicPhoto, PublicRendition } from "@photo/shared";
+import {
+  formatExifLine,
+  type PublicPhoto,
+  type PublicRendition,
+} from "@photo/shared";
 
 export function renditionUrl(
   photo: PublicPhoto,
@@ -34,15 +38,5 @@ export function buildSrcSet(
 }
 
 export function exifLine(photo: PublicPhoto): string | null {
-  const exif = photo.exif as Record<string, unknown> | null;
-  if (!exif) return null;
-  const parts = [
-    exif.camera,
-    exif.lens,
-    exif.focalLength,
-    exif.aperture,
-    exif.shutter,
-    typeof exif.iso === "number" ? `ISO ${exif.iso}` : null,
-  ].filter((part): part is string => typeof part === "string" && part !== "");
-  return parts.join(" · ") || null;
+  return formatExifLine(photo.exif);
 }

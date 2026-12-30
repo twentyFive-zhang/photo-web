@@ -1,6 +1,7 @@
 "use client";
 
 import type { PublicPhoto } from "@photo/shared";
+import { resolveParallaxLayerPlan } from "@photo/shared";
 import { useEffect, useMemo, useState } from "react";
 import {
   PhotoZoomViewer,
@@ -30,7 +31,11 @@ interface GalleryItem {
 const GALLERY_SIZES =
   "(min-width: 1152px) 360px, (min-width: 1024px) calc((100vw - 72px) / 3), (min-width: 640px) calc((100vw - 60px) / 2), calc(100vw - 48px)";
 
-/** 图库视差图：先以 image 层渲染，WebGPU 实际就绪后才切到期望的非 image 层。 */
+/**
+ * 图库视差图：先以 image 层渲染，WebGPU 实际就绪后才切到期望的非 image 层。
+ * 卡片没有内容层，锁屏叠层照片在卡片上仍按整图 image 层展示（避免只有抠图前景），
+ * 打开查看器后再渲染底层 + 内容 + 前景完整叠层。
+ */
 function GalleryParallaxImage({
   item,
   depthSrc,
@@ -38,14 +43,19 @@ function GalleryParallaxImage({
   item: GalleryItem;
   depthSrc: string;
 }) {
-  const { ref, activeRenderer } = useParallaxActiveRenderer({
+  const { ref, activeRenderer, webgpuConfirmed } = useParallaxActiveRenderer({
     active: true,
     src: item.src,
     depthSrc,
   });
+  const plan = resolveParallaxLayerPlan(item.photo.parallax, {
+    activeRenderer,
+    webgpuConfirmed,
+  });
+  const layer = plan.mode === "stack" ? "image" : plan.layer;
   return (
     <img-auto-parallax
-      {...parallaxAttrs(item.photo.parallax, { activeRenderer })}
+      {...parallaxAttrs(item.photo.parallax, { activeRenderer, layer })}
       alt={item.alt}
       className="block h-auto w-full rounded-[8px] bg-neutral-900"
       decoding="async"
