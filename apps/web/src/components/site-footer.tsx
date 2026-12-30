@@ -21,12 +21,13 @@ export async function SiteFooter() {
         </p>
         {settings.socialLinks.length > 0 && (
           <div className="flex flex-wrap gap-4">
-            {settings.socialLinks.map((link) =>
+            {settings.socialLinks.map((link, index) =>
               link.url ? (
                 <a
                   className="transition-colors hover:text-neutral-300"
                   href={link.url}
-                  key={`${link.platform}:${link.username}`}
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 列表顺序与服务端输出一致且不支持手动重排；内容字段可能完全重复（如多条相同 other 链接），故用索引作 key
+                  key={index}
                   rel="noopener noreferrer"
                   target="_blank"
                 >
@@ -35,7 +36,8 @@ export async function SiteFooter() {
               ) : (
                 <span
                   className="text-neutral-500"
-                  key={`${link.platform}:${link.username}`}
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 列表顺序与服务端输出一致且不支持手动重排；内容字段可能完全重复（如多条相同 other 链接），故用索引作 key
+                  key={index}
                 >
                   {link.label} · {link.username}
                 </span>
