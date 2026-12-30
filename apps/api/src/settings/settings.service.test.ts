@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { BadRequestException } from "@nestjs/common";
 import {
   buildSocialProfileUrl,
+  deleteSocialQrInputSchema,
   normalizeSocialLink,
   normalizeSocialLinks,
   publicSiteSettingSchema,
@@ -335,7 +336,11 @@ function settingRow(
 
 function makeService(
   initial: Record<string, unknown> = {},
-  options: { failDelete?: boolean } = {},
+  options: {
+    failDelete?: boolean;
+    failList?: boolean;
+    files?: Array<{ key: string; lastModified: Date }>;
+  } = {},
 ) {
   let row = settingRow(initial);
   const updates: Array<Record<string, unknown>> = [];
@@ -351,6 +356,7 @@ function makeService(
   } as unknown as PrismaService;
   const puts: Array<{ key: string; data: Buffer }> = [];
   const deleted: string[][] = [];
+  const listCalls: string[] = [];
   const storage = {
     put: async (key: string, data: Buffer) => {
       puts.push({ key, data });
@@ -361,10 +367,24 @@ function makeService(
         throw new Error("storage down");
       }
     },
+    list: async (prefix: string) => {
+      listCalls.push(prefix);
+      if (options.failList) {
+        throw new Error("storage list down");
+      }
+      return options.files ?? [];
+    },
     publicUrl: (key: string) => `/media/${key}`,
   } as unknown as StorageService;
   const service = new SettingsService(prisma, storage);
-  return { service, updates, puts, deleted, getRow: () => row };
+  return {
+    service,
+    updates,
+    puts,
+    deleted,
+    listCalls,
+    getRow: () => row,
+  };
 }
 
 describe("SettingsService", () => {
@@ -575,5 +595,140 @@ describe("SettingsService", () => {
     );
     expect(puts[0].key).toBe(updated.wechatQrKey ?? "");
     expect(deleted).toEqual([["settings/wechat-qr-prev.png"]]);
+  });
+
+  test("deleteSocialQr：未保存引用的二维码 key 直接删除", async () => {
+    const { service, deleted } = makeService({
+      socialLinks: [
+        {
+          platform: "github",
+          username: "octocat",
+          qrKey: "settings/social-qr-0a1b2c3d4e5f.png",
+        },
+      ],
+    });
+
+    await service.deleteSocialQr("settings/social-qr-9f8e7d6c5b4a.webp");
+
+    expect(deleted).toEqual([["settings/social-qr-9f8e7d6c5b4a.webp"]]);
+  });
+
+  test("deleteSocialQr：已被已保存 socialLinks 引用时不删除", async () => {
+    const { service, deleted } = makeService({
+      socialLinks: [
+        {
+          platform: "github",
+          username: "octocat",
+          qrKey: "settings/social-qr-0a1b2c3d4e5f.png",
+        },
+      ],
+    });
+
+    await service.deleteSocialQr("settings/social-qr-0a1b2c3d4e5f.png");
+
+    expect(deleted).toEqual([]);
+  });
+
+  test("deleteSocialQr：非法 key 拒绝（防路径穿越/删任意对象）", async () => {
+    const { service, deleted } = makeService();
+    for (const bad of [
+      "../photos/a.webp",
+      "settings/social-qr-../wechat-qr-x.png",
+      "settings/wechat-qr-abc.png",
+      "settings/social-qr-abc.gif",
+      "settings/social-qr-ABC.png",
+      "settings/social-qr-unsaved.png",
+      "",
+    ]) {
+      await expect(service.deleteSocialQr(bad)).rejects.toThrow(
+        BadRequestException,
+      );
+    }
+    expect(deleted).toEqual([]);
+  });
+
+  test("deleteSocialQr：存储删除失败不影响响应（best effort）", async () => {
+    const { service } = makeService({}, { failDelete: true });
+    await expect(
+      service.deleteSocialQr("settings/social-qr-9f8e7d6c5b4a.png"),
+    ).resolves.toBeUndefined();
+  });
+
+  test("孤儿清理：上传/保存时扫描并只删超过保护期且未引用的对象", async () => {
+    const now = Date.now();
+    const old = new Date(now - 2 * 60 * 60 * 1000);
+    const fresh = new Date(now);
+    const keep = "settings/social-qr-keep.png";
+    const oldOrphan = "settings/social-qr-old-orphan.png";
+    const freshOrphan = "settings/social-qr-fresh.png";
+    const files = [
+      { key: keep, lastModified: old },
+      { key: oldOrphan, lastModified: old },
+      { key: freshOrphan, lastModified: fresh },
+    ];
+
+    const uploadCase = makeService(
+      {
+        socialLinks: [{ platform: "wechat", username: "wx", qrKey: keep }],
+      },
+      { files },
+    );
+    await uploadCase.service.uploadSocialQr({
+      mimetype: "image/png",
+      buffer: Buffer.from("png"),
+    } as Express.Multer.File);
+    expect(uploadCase.listCalls).toEqual(["settings/social-qr-"]);
+    expect(uploadCase.deleted).toEqual([[oldOrphan]]);
+
+    const updateCase = makeService(
+      {
+        socialLinks: [{ platform: "wechat", username: "wx", qrKey: keep }],
+      },
+      { files },
+    );
+    await updateCase.service.update({ netdiskDailyScan: false });
+    expect(updateCase.listCalls).toEqual(["settings/social-qr-"]);
+    expect(updateCase.deleted).toEqual([[oldOrphan]]);
+  });
+
+  test("孤儿清理失败（list 抛错）不影响上传与保存", async () => {
+    const uploadCase = makeService({}, { failList: true });
+    const uploaded = await uploadCase.service.uploadSocialQr({
+      mimetype: "image/png",
+      buffer: Buffer.from("png"),
+    } as Express.Multer.File);
+    expect(uploaded.qrKey).toMatch(/^settings\/social-qr-/);
+
+    const updateCase = makeService({}, { failList: true });
+    const updated = await updateCase.service.update({ siteDescription: "x" });
+    expect(updated.siteDescription).toBe("x");
+  });
+});
+
+describe("deleteSocialQrInputSchema", () => {
+  test("接受上传接口生成的 key 格式", () => {
+    for (const qrKey of [
+      "settings/social-qr-0123456789ab.png",
+      "settings/social-qr-abcdef012345.jpg",
+      "settings/social-qr-deadbeef.webp",
+    ]) {
+      expect(deleteSocialQrInputSchema.parse({ qrKey })).toEqual({ qrKey });
+    }
+  });
+
+  test("拒绝非平台二维码 key / 路径穿越 / 非法扩展名", () => {
+    for (const qrKey of [
+      "settings/wechat-qr-0123456789ab.png",
+      "settings/social-qr-../../etc/passwd.png",
+      "photos/abc/thumb.webp",
+      "settings/social-qr-0123456789ab.gif",
+      "settings/social-qr-0123456789AB.png",
+      "settings/social-qr-unsaved.png",
+      "",
+    ]) {
+      expect(deleteSocialQrInputSchema.safeParse({ qrKey }).success).toBe(
+        false,
+      );
+    }
   });
 });

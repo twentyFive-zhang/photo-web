@@ -13,6 +13,7 @@ import type {
 import {
   buildSocialProfileUrl,
   normalizeSocialLinks,
+  SOCIAL_QR_KEY_REGEX,
   socialPlatformLabel,
 } from "@photo/shared";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
@@ -25,6 +26,18 @@ const SOCIAL_QR_MIME_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/webp": "webp",
 };
+
+const SOCIAL_QR_PREFIX = "settings/social-qr-";
+/** 孤儿平台二维码保护期：避免并发标签页刚上传未保存的文件被 GC 误删。 */
+const SOCIAL_QR_ORPHAN_GRACE_MS = 60 * 60 * 1000;
+
+function socialQrKeysOf(links: SiteSetting["socialLinks"]): Set<string> {
+  return new Set(
+    links
+      .map((link) => link.qrKey)
+      .filter((key): key is string => key !== null),
+  );
+}
 
 function toSiteSetting(setting: {
   siteName: string;
@@ -107,11 +120,7 @@ export class SettingsService {
       });
 
     if (nextSocialLinks !== undefined) {
-      const nextKeys = new Set(
-        nextSocialLinks
-          .map((link) => link.qrKey)
-          .filter((key): key is string => key !== null),
-      );
+      const nextKeys = socialQrKeysOf(nextSocialLinks);
       const staleKeys = current.socialLinks
         .map((link) => link.qrKey)
         .filter((key): key is string => key !== null && !nextKeys.has(key));
@@ -120,6 +129,8 @@ export class SettingsService {
         await this.storage.deleteMany(staleKeys).catch(() => undefined);
       }
     }
+    const persistedLinks = nextSocialLinks ?? current.socialLinks;
+    await this.cleanupOrphanSocialQr(socialQrKeysOf(persistedLinks));
     return toSiteSetting(setting);
   }
 
@@ -149,9 +160,52 @@ export class SettingsService {
     if (!ext) {
       throw new BadRequestException("缺少文件字段 file 或类型不支持");
     }
-    const key = `settings/social-qr-${randomBytes(6).toString("hex")}.${ext}`;
+    const current = await this.get();
+    const key = `${SOCIAL_QR_PREFIX}${randomBytes(6).toString("hex")}.${ext}`;
     await this.storage.put(key, file.buffer);
+    await this.cleanupOrphanSocialQr(socialQrKeysOf(current.socialLinks));
     return { qrKey: key };
+  }
+
+  /**
+   * 清理未保存引用的平台二维码上传对象（孤儿清理）：前端替换/移除/离开页面时主动调用；
+   * 已被当前已保存设置引用的 key 不删除（由保存流程管理），格式非法直接拒绝。
+   */
+  async deleteSocialQr(qrKey: string): Promise<void> {
+    if (!SOCIAL_QR_KEY_REGEX.test(qrKey)) {
+      throw new BadRequestException("二维码 key 格式不正确");
+    }
+    const current = await this.get();
+    if (socialQrKeysOf(current.socialLinks).has(qrKey)) {
+      return;
+    }
+    await this.storage.deleteMany([qrKey]).catch(() => undefined);
+  }
+
+  /**
+   * 兜底扫描 settings/social-qr-* 孤儿对象：不在已保存 socialLinks 引用中且超过保护期
+   * （1 小时）的删除，best effort；用于清理页面异常关闭/上传后未保存等残留。
+   */
+  private async cleanupOrphanSocialQr(
+    persistedKeys: Set<string>,
+  ): Promise<string[]> {
+    let files: Array<{ key: string; lastModified: Date }>;
+    try {
+      files = await this.storage.list(SOCIAL_QR_PREFIX);
+    } catch {
+      return [];
+    }
+    const cutoff = Date.now() - SOCIAL_QR_ORPHAN_GRACE_MS;
+    const orphans = files
+      .filter(
+        (file) =>
+          !persistedKeys.has(file.key) && file.lastModified.getTime() <= cutoff,
+      )
+      .map((file) => file.key);
+    if (orphans.length > 0) {
+      await this.storage.deleteMany(orphans).catch(() => undefined);
+    }
+    return orphans;
   }
 
   /** 公开站点设置：微信二维码/平台二维码转为完整 URL，平台链接按模板生成。 */

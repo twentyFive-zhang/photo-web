@@ -219,6 +219,7 @@ export {
   publicSocialLinkSchema,
 } from "./public.js";
 export type {
+  DeleteSocialQrInput,
   SiteSetting,
   SocialLink,
   SocialPlatformDef,
@@ -228,6 +229,7 @@ export type {
 } from "./settings.js";
 export {
   buildSocialProfileUrl,
+  deleteSocialQrInputSchema,
   getSocialPlatform,
   isSocialPlatformKey,
   normalizeSocialLink,
@@ -235,6 +237,7 @@ export {
   normalizeSocialUsername,
   SOCIAL_PLATFORM_KEYS,
   SOCIAL_PLATFORMS,
+  SOCIAL_QR_KEY_REGEX,
   SOCIAL_USERNAME_MAX_LENGTH,
   siteSettingSchema,
   socialLinkSchema,

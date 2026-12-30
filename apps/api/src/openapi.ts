@@ -12,6 +12,7 @@ import {
   batchRebuildDepthResultSchema,
   createAlbumInputSchema,
   createBaiduImportInputSchema,
+  deleteSocialQrInputSchema,
   featuredItemSchema,
   importJobSchema,
   netdiskManagedFilesSchema,
@@ -427,6 +428,17 @@ export function buildOpenApiDocument(): OpenApiDocument {
       },
     },
     responses: ok(socialQrUploadResultSchema, "已上传，返回 qrKey"),
+  });
+  registry.registerPath({
+    method: "delete",
+    path: "/api/admin/settings/social-qr",
+    summary:
+      "清理未保存引用的平台二维码对象（孤儿清理；已被已保存 socialLinks 引用的 key 不删）",
+    tags: ["settings"],
+    request: { body: { content: json(deleteSocialQrInputSchema) } },
+    responses: {
+      204: { description: "已清理（或 key 已被保存引用，未删除）" },
+    },
   });
 
   // ---------- baidu / import（M5 网盘导入） ----------

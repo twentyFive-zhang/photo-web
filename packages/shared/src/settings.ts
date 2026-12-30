@@ -191,6 +191,16 @@ export type UpdateSiteSettingInput = z.infer<
 export const socialQrUploadResultSchema = z.object({ qrKey: z.string() });
 export type SocialQrUploadResult = z.infer<typeof socialQrUploadResultSchema>;
 
+/** 平台二维码 storage key 格式（仅允许 settings/social-qr-<hex>.<png|jpg|webp>）。 */
+export const SOCIAL_QR_KEY_REGEX =
+  /^settings\/social-qr-[0-9a-f]+\.(?:png|jpg|webp)$/;
+
+/** 清理未保存的平台二维码上传对象（孤儿清理）请求体。 */
+export const deleteSocialQrInputSchema = z.object({
+  qrKey: z.string().regex(SOCIAL_QR_KEY_REGEX, "二维码 key 格式不正确"),
+});
+export type DeleteSocialQrInput = z.infer<typeof deleteSocialQrInputSchema>;
+
 const LEGACY_LABEL_ALIASES = new Map<string, SocialPlatformKey>([
   ["微博", "weibo"],
   ["新浪微博", "weibo"],
