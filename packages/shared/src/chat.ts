@@ -37,6 +37,26 @@ export const CHAT_MAX_MESSAGES_PER_MINUTE = 20;
 export const CHAT_MAX_MESSAGES_PER_IP_PER_MINUTE = 60;
 export const CHAT_DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
 
+/** 聊天室「常在客服」（JIANGLIUER-570）：bot 成员显示名与触发词。 */
+export const CHAT_BOT_NAME = "客服";
+export const CHAT_BOT_MENTION = "@客服";
+
+/** 客服触发限流：前台单访客 3 次/分 + 前台 per-IP 6 次/分；后台单用户 10 次/分。 */
+export const CHAT_BOT_FRONT_RATE_LIMIT_PER_MINUTE = 3;
+export const CHAT_BOT_ADMIN_RATE_LIMIT_PER_MINUTE = 10;
+export const CHAT_BOT_FRONT_IP_RATE_LIMIT_PER_MINUTE = 6;
+
+/** 全站每日客服回复上限默认值（按当日 bot 消息数跨房间合计）与可配上限。 */
+export const CHAT_BOT_DEFAULT_DAILY_LIMIT = 200;
+export const CHAT_BOT_DAILY_LIMIT_MAX = 100_000;
+
+/** 客服回答最大长度（超过截断，按 Unicode 码点计）与单次 Dify 请求超时（30s）。 */
+export const CHAT_BOT_ANSWER_MAX_LENGTH = 4_000;
+export const CHAT_BOT_TIMEOUT_MS = 30_000;
+
+/** 触发者本地「客服正在输入…」占位的最长展示时间（超时自动消失）。 */
+export const CHAT_BOT_TYPING_TIMEOUT_MS = 35_000;
+
 /** WebSocket 关闭码：鉴权失败 / 被封禁（客户端据此不再重连）。 */
 export const CHAT_CLOSE_UNAUTHORIZED = 4401;
 export const CHAT_CLOSE_FORBIDDEN = 4403;
@@ -128,8 +148,34 @@ export function validateChatContentInput(raw: string): {
   return { content, error: validateChatContent(content) };
 }
 
-export const chatSenderKindSchema = z.enum(["guest", "user"]);
+/**
+ * 消息发送者类型：guest 公开房间匿名访客 / user 后台房间已登录用户 /
+ * bot 房间客服机器人（JIANGLIUER-570，displayName「客服」、senderKey "bot"）。
+ */
+export const chatSenderKindSchema = z.enum(["guest", "user", "bot"]);
 export type ChatSenderKind = z.infer<typeof chatSenderKindSchema>;
+
+export interface ChatBotTrigger {
+  /** 正文是否包含 @客服 触发词。 */
+  triggered: boolean;
+  /** 第一个 `@客服` 之后的文本（去首尾空白）；未触发或空问题均为空串。 */
+  query: string;
+}
+
+/**
+ * 解析客服触发（JIANGLIUER-570）：消息含 `@客服` 才触发，取第一个 `@客服` 之后的文本作 query。
+ * query 为空时调用方只对触发者报 `BOT_BAD_TRIGGER`（「在 @客服 后面写下问题」）。
+ */
+export function parseBotTrigger(content: string): ChatBotTrigger {
+  const index = content.indexOf(CHAT_BOT_MENTION);
+  if (index === -1) {
+    return { triggered: false, query: "" };
+  }
+  return {
+    triggered: true,
+    query: content.slice(index + CHAT_BOT_MENTION.length).trim(),
+  };
+}
 
 /**
  * 消息视图（广播/历史给客户端）：
@@ -148,6 +194,16 @@ export const chatMessageSchema = z.object({
 });
 export type ChatMessageView = z.infer<typeof chatMessageSchema>;
 
+/** 客服相关错误码（JIANGLIUER-570）：只发给触发者（toast），不落库不广播。 */
+export const CHAT_BOT_ERROR_CODES = [
+  "BOT_DISABLED",
+  "BOT_LIMITED",
+  "BOT_UNAVAILABLE",
+  "BOT_BAD_TRIGGER",
+  "BOT_BUSY",
+] as const;
+export type ChatBotErrorCode = (typeof CHAT_BOT_ERROR_CODES)[number];
+
 /** 协议错误码。 */
 export const CHAT_ERROR_CODES = [
   "INVALID",
@@ -159,10 +215,16 @@ export const CHAT_ERROR_CODES = [
   "SENSITIVE",
   "NOT_JOINED",
   "NOT_FOUND",
+  ...CHAT_BOT_ERROR_CODES,
   "INTERNAL",
 ] as const;
 export const chatErrorCodeSchema = z.enum(CHAT_ERROR_CODES);
 export type ChatErrorCode = z.infer<typeof chatErrorCodeSchema>;
+
+/** 是否为客服相关错误码（前端据此展示 toast）。 */
+export function isChatBotErrorCode(code: string): code is ChatBotErrorCode {
+  return (CHAT_BOT_ERROR_CODES as readonly string[]).includes(code);
+}
 
 /** 客户端 → 服务端协议（JSON）。 */
 export const chatClientMessageSchema = z.discriminatedUnion("type", [
@@ -322,3 +384,23 @@ export function containsBannedWord(
     return needle.length > 0 && haystack.includes(needle);
   });
 }
+
+// ---------- 聊天室「常在客服」设置（超管 HTTP） ----------
+
+/** 客服设置：开关 + 全站每日回复上限（按当日 bot 消息数跨房间合计）。 */
+export const chatBotSettingsSchema = z.object({
+  enabled: z.boolean(),
+  dailyLimit: z.number().int().min(1).max(CHAT_BOT_DAILY_LIMIT_MAX),
+});
+export type ChatBotSettings = z.infer<typeof chatBotSettingsSchema>;
+
+/** 超管保存客服设置请求体。 */
+export const chatBotSettingsInputSchema = z.object({
+  enabled: z.boolean(),
+  dailyLimit: z
+    .number()
+    .int()
+    .min(1, "每日上限至少为 1")
+    .max(CHAT_BOT_DAILY_LIMIT_MAX, `每日上限最多 ${CHAT_BOT_DAILY_LIMIT_MAX}`),
+});
+export type ChatBotSettingsInput = z.infer<typeof chatBotSettingsInputSchema>;

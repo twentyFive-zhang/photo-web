@@ -12,8 +12,10 @@ export {
   buildChatItems,
   type ChatRenderItem,
   type ChatSelfIdentity,
+  isBotMessage,
   isOwnMessage,
   mergeChatMessages,
+  shouldStartBotTyping,
 } from "./chat-items";
 export {
   ChatWidget,

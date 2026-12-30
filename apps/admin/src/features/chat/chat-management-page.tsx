@@ -1,12 +1,16 @@
 import {
   CHAT_BANNED_WORD_MAX_LENGTH,
   CHAT_BANNED_WORDS_MAX,
+  CHAT_BOT_DEFAULT_DAILY_LIMIT,
   type ChatAdminMessage,
   type ChatAdminMessagePage,
   type ChatBan,
   type ChatBannedWords,
+  type ChatBotSettings,
+  type ChatBotSettingsInput,
   chatBanInputSchema,
   chatBannedWordsInputSchema,
+  chatBotSettingsInputSchema,
 } from "@photo/shared";
 import {
   useInfiniteQuery,
@@ -15,6 +19,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  Bot,
   Eraser,
   MessageSquareText,
   MessagesSquare,
@@ -52,6 +57,7 @@ import { cn } from "@/lib/utils";
 const MESSAGES_QUERY_KEY = ["admin-chat-messages"] as const;
 const BANS_QUERY_KEY = ["admin-chat-bans"] as const;
 const BANNED_WORDS_QUERY_KEY = ["admin-chat-banned-words"] as const;
+const BOT_SETTINGS_QUERY_KEY = ["admin-chat-bot-settings"] as const;
 
 type ConfirmState = { kind: "clear" } | { kind: "ban"; guestId: string } | null;
 
@@ -78,11 +84,141 @@ export function ChatManagementPage() {
             管理前台公开聊天室：删除消息、封禁访客、清空聊天室、维护敏感词表。
           </p>
         </div>
+        <BotSettingsSection />
         <PublicMessagesSection />
         <BansSection />
         <BannedWordsSection />
       </main>
     </AdminShell>
+  );
+}
+
+function BotSettingsSection() {
+  const queryClient = useQueryClient();
+  const settingsQuery = useQuery({
+    queryKey: BOT_SETTINGS_QUERY_KEY,
+    queryFn: () => apiFetch<ChatBotSettings>("/admin/chat/bot-settings"),
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: (input: ChatBotSettingsInput) =>
+      apiFetch<ChatBotSettings>("/admin/chat/bot-settings", {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }),
+    onSuccess: (data) => {
+      toast.success("客服设置已保存");
+      queryClient.setQueryData(BOT_SETTINGS_QUERY_KEY, data);
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const settings = settingsQuery.data;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-1.5 text-base text-neutral-100">
+          <Bot size={16} />
+          客服设置
+        </CardTitle>
+        <CardDescription>
+          聊天室「@客服」机器人（Dify 客服）：消息包含 @客服
+          时触发回复。关闭总开关后不再回复；每日上限按当日客服消息数跨房间合计。
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {settingsQuery.isPending && (
+          <p className="text-sm text-neutral-400">加载中…</p>
+        )}
+        {settingsQuery.isError && (
+          <p className="text-sm text-red-400">{settingsQuery.error.message}</p>
+        )}
+        {settings && (
+          <BotSettingsForm
+            initial={settings}
+            key={`${settings.enabled}:${settings.dailyLimit}`}
+            onSave={(input) => saveMutation.mutate(input)}
+            saving={saveMutation.isPending}
+          />
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function BotSettingsForm({
+  initial,
+  saving,
+  onSave,
+}: {
+  initial: ChatBotSettings;
+  saving: boolean;
+  onSave: (input: ChatBotSettingsInput) => void;
+}) {
+  const [enabled, setEnabled] = useState(initial.enabled);
+  const [dailyLimitText, setDailyLimitText] = useState(
+    String(initial.dailyLimit),
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  function handleSubmit(event: FormEvent): void {
+    event.preventDefault();
+    const trimmed = dailyLimitText.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setError("每日上限必须是正整数");
+      return;
+    }
+    const parsed = chatBotSettingsInputSchema.safeParse({
+      enabled,
+      dailyLimit: Number(trimmed),
+    });
+    if (!parsed.success) {
+      setError(parsed.error.issues[0]?.message ?? "客服设置格式不正确");
+      return;
+    }
+    setError(null);
+    onSave(parsed.data);
+  }
+
+  return (
+    <form className="space-y-3" onSubmit={handleSubmit}>
+      <label className="flex items-center gap-2 text-sm text-neutral-200">
+        <input
+          checked={enabled}
+          className="size-4 accent-neutral-100"
+          disabled={saving}
+          onChange={(event) => setEnabled(event.target.checked)}
+          type="checkbox"
+        />
+        开启聊天室客服（关闭后 @客服 不再回复）
+      </label>
+      <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-300">
+        <label htmlFor="chat-bot-daily-limit">每日上限</label>
+        <Input
+          className="h-8 w-28"
+          disabled={saving}
+          id="chat-bot-daily-limit"
+          inputMode="numeric"
+          onChange={(event) => {
+            setDailyLimitText(event.target.value);
+            if (error) {
+              setError(null);
+            }
+          }}
+          value={dailyLimitText}
+        />
+        <span className="text-xs text-neutral-500">
+          {`条/天（跨房间合计，默认 ${CHAT_BOT_DEFAULT_DAILY_LIMIT}）`}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={saving} size="sm" type="submit">
+          {saving ? "保存中…" : "保存客服设置"}
+        </Button>
+        {error && <p className="text-xs text-red-400">{error}</p>}
+      </div>
+    </form>
   );
 }
 
@@ -284,9 +420,19 @@ function AdminMessageRow({
             {message.senderName}
           </span>
           <Badge
-            variant={message.senderKind === "guest" ? "outline" : "default"}
+            variant={
+              message.senderKind === "guest"
+                ? "outline"
+                : message.senderKind === "bot"
+                  ? "secondary"
+                  : "default"
+            }
           >
-            {message.senderKind === "guest" ? "访客" : "用户"}
+            {message.senderKind === "guest"
+              ? "访客"
+              : message.senderKind === "bot"
+                ? "客服"
+                : "用户"}
           </Badge>
           {message.deleted && <Badge variant="warning">已删除</Badge>}
           <span>{formatDateTime(message.createdAt)}</span>
