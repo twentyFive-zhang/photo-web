@@ -68,10 +68,11 @@ async function ContactContent() {
             其他平台
           </h2>
           <ul className="space-y-4">
-            {settings.socialLinks.map((link) => (
+            {settings.socialLinks.map((link, index) => (
               <li
                 className="space-y-3"
-                key={`${link.platform}:${link.username}`}
+                // biome-ignore lint/suspicious/noArrayIndexKey: 列表顺序与服务端输出一致且不支持手动重排；内容字段可能完全重复（如多条相同 other 链接），故用索引作 key
+                key={index}
               >
                 {link.url ? (
                   <a
