@@ -9,6 +9,7 @@ import { AppService } from "./app.service.js";
 import { AuthGuard } from "./auth/auth.guard.js";
 import { AuthModule } from "./auth/auth.module.js";
 import { BaiduModule } from "./baidu/baidu.module.js";
+import { ChatModule } from "./chat/chat.module.js";
 import { validateEnv } from "./config/env.js";
 import { FeaturedModule } from "./featured/featured.module.js";
 import { ImportModule } from "./import/import.module.js";
@@ -68,6 +69,7 @@ function redisConnectionOptions(config: ConfigService) {
     BaiduModule,
     ImportModule,
     NetdiskModule,
+    ChatModule,
   ],
   controllers: [AppController],
   providers: [

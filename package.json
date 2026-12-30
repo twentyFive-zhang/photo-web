@@ -27,7 +27,7 @@
     "lint": "biome check . && bun run check:imports",
     "check:imports": "bun run scripts/check-import-extensions.ts",
     "format": "biome format --write .",
-    "typecheck": "bun run build:shared && bun run --cwd apps/web typecheck && bun run --cwd apps/admin typecheck && bun run --cwd apps/api typecheck",
+    "typecheck": "bun run build:shared && bun run --cwd packages/chat-ui typecheck && bun run --cwd apps/web typecheck && bun run --cwd apps/admin typecheck && bun run --cwd apps/api typecheck",
     "db:up": "docker compose up -d postgres redis",
     "db:down": "docker compose down",
     "db:migrate": "bun run --cwd apps/api prisma:migrate",

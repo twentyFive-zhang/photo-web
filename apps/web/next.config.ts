@@ -4,6 +4,8 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  // 共享聊天 UI 包直接以 TSX 源码发布，交给 Next/Turbopack 一并转译
+  transpilePackages: ["@photo/chat-ui"],
   experimental: {
     agentUpgrade: "security",
   },
