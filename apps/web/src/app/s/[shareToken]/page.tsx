@@ -2,6 +2,7 @@ import type { PublicAlbum } from "@photo/shared";
 import type { Metadata } from "next";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { AuthorDrawer } from "@/app/albums/[publicId]/author-drawer";
 import { PhotoGallery } from "@/app/albums/[publicId]/photo-gallery";
 import { fetchApi } from "@/lib/fetch-api";
 
@@ -60,7 +61,17 @@ async function ShareContent({
     <>
       <h1 className="text-4xl font-medium tracking-tight">{album.title}</h1>
       <p className="text-sm text-neutral-500">
-        仅链接可见 · {album.author ? `@${album.author} · ` : ""}
+        仅链接可见 ·{" "}
+        {album.author && (
+          <>
+            <AuthorDrawer
+              author={album.author}
+              socialLinks={album.authorSocialLinks}
+              variant="inline"
+            />
+            {" · "}
+          </>
+        )}
         {album.photos.length} 张照片
       </p>
 
