@@ -4,7 +4,6 @@ import {
   CHAT_BOT_MENTION,
   CHAT_BOT_NAME,
   CHAT_BOT_TYPING_TIMEOUT_MS,
-  CHAT_GUEST_ID_REGEX,
   CHAT_MESSAGE_MAX_LENGTH,
   CHAT_ROOM_LABELS,
   type ChatMessageView,
@@ -39,6 +38,7 @@ import {
   mergeChatMessages,
   shouldStartBotTyping,
 } from "./chat-items";
+import { generateGuestId, resolveGuestIdentity } from "./guest-identity";
 import { Bubble } from "./ui/bubble";
 import { Button } from "./ui/button";
 import {
@@ -85,36 +85,6 @@ export interface ChatWidgetProps {
   wsUrl?: string;
   /** 测试：注入 WebSocket 构造器。 */
   createSocket?: (url: string) => ChatSocketLike;
-}
-
-function generateGuestId(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
-    return crypto.randomUUID();
-  }
-  const bytes = new Uint8Array(16);
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.getRandomValues === "function"
-  ) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0"));
-  return [
-    hex.slice(0, 4).join(""),
-    hex.slice(4, 6).join(""),
-    hex.slice(6, 8).join(""),
-    hex.slice(8, 10).join(""),
-    hex.slice(10, 16).join(""),
-  ].join("-");
 }
 
 function persistGuestIdentity(guestId: string | null, nickname: string): void {
@@ -209,17 +179,16 @@ export function ChatWidget({
       const storedNickname = window.localStorage.getItem(
         GUEST_NICKNAME_STORAGE_KEY,
       );
-      setGuestId(
-        storedId && CHAT_GUEST_ID_REGEX.test(storedId) ? storedId : null,
-      );
-      if (storedNickname) {
-        const parsed = chatNicknameSchema.safeParse(storedNickname);
-        if (parsed.success) {
-          setNickname(parsed.data);
-        } else {
-          window.localStorage.removeItem(GUEST_NICKNAME_STORAGE_KEY);
-        }
+      const resolved = resolveGuestIdentity(storedId, storedNickname);
+      if (resolved.clearStoredNickname) {
+        window.localStorage.removeItem(GUEST_NICKNAME_STORAGE_KEY);
       }
+      if (resolved.generatedGuestId !== null && resolved.nickname !== null) {
+        // 只有昵称、guestId 缺失/非法：补齐新 guestId 并写回，避免卡死
+        persistGuestIdentity(resolved.generatedGuestId, resolved.nickname);
+      }
+      setGuestId(resolved.guestId);
+      setNickname(resolved.nickname);
     } catch {
       // localStorage 不可用：按首次访客处理
     }
@@ -487,7 +456,9 @@ export function ChatWidget({
     client.reconnectWith({ nickname });
   }, [isGuest, hydrated, nickname]);
 
-  const needsNickname = isGuest && !nickname && !fatalError;
+  // 昵称与 guestId 任一缺失都不构成完整访客身份：回到欢迎/昵称输入，由 handleStartGuest 补齐
+  const hasGuestIdentity = guestId !== null && nickname !== null;
+  const needsNickname = isGuest && !hasGuestIdentity && !fatalError;
   const selfDisplayName = serverName ?? identityDisplayName ?? nickname ?? "";
   const items = useMemo(() => buildChatItems(messages, self), [messages, self]);
   const firstItemId = messages[0]?.id ?? null;
@@ -707,7 +678,7 @@ export function ChatWidget({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              {isGuest && nickname && (
+              {isGuest && hasGuestIdentity && (
                 <Button
                   aria-label="修改昵称"
                   onClick={() => {
