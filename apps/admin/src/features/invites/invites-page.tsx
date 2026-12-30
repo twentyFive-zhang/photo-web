@@ -16,12 +16,13 @@ import {
 import { apiFetch } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { buildInviteRegisterUrl } from "@/lib/invite-link";
+import { formatInviteTenant } from "@/lib/invite-tenant";
 import { AdminShell } from "@/lib/shell";
 import { InviteLinkDialog, InviteQrThumb } from "./invite-qr";
 
 const STATUS_LABEL: Record<InviteStatus, string> = {
   UNUSED: "未使用",
-  USED: "已使用",
+  USED: "已使用 · 仍可用",
   EXPIRED: "已过期",
   REVOKED: "已撤销",
 };
@@ -31,7 +32,7 @@ const STATUS_VARIANT: Record<
   "default" | "success" | "warning" | "outline"
 > = {
   UNUSED: "success",
-  USED: "default",
+  USED: "success",
   EXPIRED: "warning",
   REVOKED: "outline",
 };
@@ -94,8 +95,8 @@ export function InvitesPage() {
               邀请码
             </h1>
             <p className="text-sm text-neutral-500">
-              一次性、7 天过期；每人同时最多 10
-              张未使用。持有邀请码的人可注册独立空间。
+              7 天过期；每人同时最多 10
+              张可用（未撤销且未过期）。一张邀请码可被多个新用户注册使用，可随时撤销。
             </p>
           </div>
           <Button
@@ -123,7 +124,7 @@ export function InvitesPage() {
                 <TableHead>二维码</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>创建人</TableHead>
-                <TableHead>使用人</TableHead>
+                <TableHead>已对应租户</TableHead>
                 <TableHead>过期时间</TableHead>
                 <TableHead>创建时间</TableHead>
                 <TableHead className="text-right">操作</TableHead>
@@ -193,13 +194,31 @@ export function InvitesPage() {
                         invite.createdByUsername,
                       )}
                     </TableCell>
-                    <TableCell className="text-neutral-400">
-                      {invite.usedByUsername
-                        ? displayNameOf(
-                            invite.usedByNickname,
-                            invite.usedByUsername,
-                          )
-                        : "—"}
+                    <TableCell className="max-w-64 text-neutral-400">
+                      {invite.tenants.length === 0 ? (
+                        "—"
+                      ) : (
+                        <div
+                          className="flex flex-wrap gap-1"
+                          title={invite.tenants
+                            .map(
+                              (tenant) =>
+                                `${formatInviteTenant(tenant)} · ${formatTime(tenant.usedAt)}`,
+                            )
+                            .join("\n")}
+                        >
+                          {invite.tenants.map((tenant) => (
+                            <Badge
+                              className="max-w-full truncate"
+                              key={tenant.name}
+                              title={formatInviteTenant(tenant)}
+                              variant="outline"
+                            >
+                              {formatInviteTenant(tenant)}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-neutral-400">
                       {formatTime(invite.expiresAt)}
@@ -208,7 +227,7 @@ export function InvitesPage() {
                       {formatTime(invite.createdAt)}
                     </TableCell>
                     <TableCell className="text-right">
-                      {invite.status === "UNUSED" && (
+                      {invite.status !== "REVOKED" && (
                         <Button
                           disabled={revokeMutation.isPending}
                           onClick={() => revokeMutation.mutate(invite.id)}

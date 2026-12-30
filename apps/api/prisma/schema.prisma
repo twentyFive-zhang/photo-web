@@ -70,10 +70,11 @@ model Tenant {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
-  users  User[]
-  photos Photo[]
-  albums Album[]
-  tags   Tag[]
+  users       User[]
+  photos      Photo[]
+  albums      Album[]
+  tags        Tag[]
+  redemptions InviteRedemption[]
 }
 
 /// 后台账号（ADR 0008）：username 统一小写、全局唯一；passwordHash 为 scrypt。
@@ -88,26 +89,45 @@ model User {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  tenant          Tenant       @relation(fields: [tenantId], references: [id])
-  createdInvites  InviteCode[] @relation("InviteCreator")
-  usedInvites     InviteCode[] @relation("InviteUser")
+  tenant          Tenant             @relation(fields: [tenantId], references: [id])
+  createdInvites  InviteCode[]       @relation("InviteCreator")
+  redemptions     InviteRedemption[]
 }
 
-/// 注册邀请码（ADR 0008）：8 位大写字母数字、一次性、7 天过期、可撤销。
+/// 注册邀请码（ADR 0008 修订 JIANGLIUER-557）：8 位大写字母数字、一码多人、
+/// 7 天过期、可撤销；每个被邀请注册的用户对应一条 InviteRedemption。
 model InviteCode {
   id          String    @id @default(cuid())
   code        String    @unique
   createdById String
-  usedById    String?
-  usedAt      DateTime?
   revokedAt   DateTime?
   expiresAt   DateTime
   createdAt   DateTime  @default(now())
 
-  createdBy User  @relation("InviteCreator", fields: [createdById], references: [id], onDelete: Cascade)
-  usedBy    User? @relation("InviteUser", fields: [usedById], references: [id], onDelete: SetNull)
+  createdBy   User               @relation("InviteCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  redemptions InviteRedemption[]
 
   @@index([createdById])
+}
+
+/// 邀请码兑换记录（JIANGLIUER-557）：注册成功时在事务内新增一条，一张邀请码可有多条。
+/// 删除用户：userId 置空、租户行保留（deletedAt 占位）→ 列表仍能展示租户名；
+/// 删除邀请码（创建人被删除级联）：兑换记录随之级联删除。
+model InviteRedemption {
+  id       String   @id @default(cuid())
+  inviteId String
+  userId   String?
+  tenantId String
+  usedAt   DateTime @default(now())
+
+  invite InviteCode @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  user   User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  tenant Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([inviteId, userId])
+  @@unique([inviteId, tenantId])
+  @@index([inviteId])
+  @@index([tenantId])
 }
 
 model Album {

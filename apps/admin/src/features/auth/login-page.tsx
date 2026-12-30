@@ -265,7 +265,7 @@ function InviteStep({
       >
         <p className="flex items-center gap-1.5 text-xs text-neutral-500">
           <Ticket size={13} />
-          注册需要邀请码（8 位字母数字，一次性、7 天有效）。
+          注册需要邀请码（8 位字母数字，7 天有效，可被多人使用）。
         </p>
         <FormField
           control={form.control}

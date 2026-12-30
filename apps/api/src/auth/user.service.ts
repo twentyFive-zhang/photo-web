@@ -176,7 +176,8 @@ export class UserService {
         await tx.photo.deleteMany({ where: { tenantId } });
         await tx.album.deleteMany({ where: { tenantId } });
         await tx.tag.deleteMany({ where: { tenantId } });
-        // 邀请码 createdBy 级联删除；被该用户名使用的邀请码 usedBy 置空（usedAt 保留 → 仍为已使用）
+        // 邀请码 createdBy 级联删除（其兑换记录随之级联删除）；
+        // 该用户作为兑换人的记录 userId 置空（SetNull），租户行保留 → 列表仍展示租户名
         await tx.user.deleteMany({ where: { tenantId } });
         await tx.tenant.update({
           where: { id: tenantId },

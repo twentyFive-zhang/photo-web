@@ -603,8 +603,9 @@ describe("邀请码租户隔离（InviteService）", () => {
     expect(wheres[1]).toEqual({});
   });
 
-  test("邀请码输出创建人/使用人昵称（null = 未设置）", async () => {
+  test("邀请码输出创建人与已对应租户（租户名 + 昵称，按兑换时间）", async () => {
     const now = new Date("2026-01-01T00:00:00.000Z");
+    const later = new Date("2026-01-02T00:00:00.000Z");
     const prisma = {
       inviteCode: {
         findMany: async () => [
@@ -612,31 +613,36 @@ describe("邀请码租户隔离（InviteService）", () => {
             id: "invite-1",
             code: "ABCD1234",
             createdById: "user-alice",
-            usedById: "user-bob",
-            usedAt: now,
             revokedAt: null,
-            expiresAt: new Date("2026-01-08T00:00:00.000Z"),
+            expiresAt: new Date("2030-01-08T00:00:00.000Z"),
             createdAt: now,
             createdBy: {
               username: "alice",
               tenant: { nickname: "爱丽丝" },
             },
-            usedBy: { username: "bob", tenant: { nickname: null } },
+            redemptions: [
+              {
+                usedAt: now,
+                tenant: { name: "bob", nickname: null },
+              },
+              {
+                usedAt: later,
+                tenant: { name: "carol", nickname: "小明" },
+              },
+            ],
           },
           {
             id: "invite-2",
             code: "EFGH5678",
             createdById: "user-alice",
-            usedById: null,
-            usedAt: null,
             revokedAt: null,
-            expiresAt: new Date("2026-01-08T00:00:00.000Z"),
+            expiresAt: new Date("2030-01-08T00:00:00.000Z"),
             createdAt: now,
             createdBy: {
               username: "alice",
               tenant: { nickname: null },
             },
-            usedBy: null,
+            redemptions: [],
           },
         ],
       },
@@ -646,10 +652,14 @@ describe("邀请码租户隔离（InviteService）", () => {
     const [used, unused] = await service.list(SUPER);
     expect(used.createdByUsername).toBe("alice");
     expect(used.createdByNickname).toBe("爱丽丝");
-    expect(used.usedByUsername).toBe("bob");
-    expect(used.usedByNickname).toBeNull();
+    expect(used.status).toBe("USED");
+    expect(used.tenants).toEqual([
+      { name: "bob", nickname: null, usedAt: now.toISOString() },
+      { name: "carol", nickname: "小明", usedAt: later.toISOString() },
+    ]);
     expect(unused.createdByNickname).toBeNull();
-    expect(unused.usedByNickname).toBeNull();
+    expect(unused.status).toBe("UNUSED");
+    expect(unused.tenants).toEqual([]);
   });
 });
 
