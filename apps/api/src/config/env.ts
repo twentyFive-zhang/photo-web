@@ -36,6 +36,11 @@ const envSchema = z.object({
   STORAGE_DIR: z.string().default("var/storage"),
   // 聊天消息保留天数（每日清理超过该天数的消息；默认 30，JIANGLIUER-567）
   CHAT_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+  // 聊天室「常在客服」Dify Service API（JIANGLIUER-570）：服务端调 Dify chatflow；
+  // 对应房间 key 缺失则该房间客服静默禁用并 warn。key 只存 VPS env，不进仓库/前端。
+  DIFY_SERVICE_API_BASE: z.url().default("https://dify.jiangliuer.online/v1"),
+  DIFY_FRONT_CHAT_API_KEY: z.string().optional(),
+  DIFY_ADMIN_CHAT_API_KEY: z.string().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

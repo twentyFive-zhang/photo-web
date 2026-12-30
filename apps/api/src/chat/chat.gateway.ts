@@ -32,6 +32,8 @@ import { SessionService } from "../auth/session.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { ChatService } from "./chat.service.js";
+// biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
+import { ChatBotService } from "./chat-bot.service.js";
 import { ChatRateLimiter } from "./chat-rate-limit.js";
 import {
   authenticateChatWsUser,
@@ -45,6 +47,8 @@ interface ChatMembership {
   senderKind: ChatSenderKind;
   senderKey: string;
   senderName: string;
+  /** 后台房间登录名（客服 chatflow 隐藏 input username）；公开房间无。 */
+  username?: string;
   canModerate: boolean;
 }
 
@@ -99,6 +103,7 @@ export class ChatGateway implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(
     private readonly httpAdapterHost: HttpAdapterHost,
     private readonly chat: ChatService,
+    private readonly chatBot: ChatBotService,
     private readonly sessions: SessionService,
     private readonly prisma: PrismaService,
     config: ConfigService,
@@ -289,6 +294,7 @@ export class ChatGateway implements OnApplicationBootstrap, OnModuleDestroy {
         senderKind: "user",
         senderKey: auth.user.id,
         senderName: auth.user.displayName,
+        username: auth.user.username,
         canModerate: auth.user.role === "super_admin",
       };
     }
@@ -370,7 +376,36 @@ export class ChatGateway implements OnApplicationBootstrap, OnModuleDestroy {
       senderName: membership.senderName,
       content,
     });
-    this.broadcastToRoom(membership.room, { type: "msg", message: saved });
+    const room = membership.room;
+    this.broadcastToRoom(room, { type: "msg", message: saved });
+    // 客服触发：异步 fire-and-forget，不阻塞 WS 发送；结果（回复或错误）回调到本轮连接。
+    if (membership.senderKind === "guest" || membership.senderKind === "user") {
+      void this.chatBot
+        .handleTrigger(
+          {
+            room,
+            senderKind: membership.senderKind,
+            senderKey: membership.senderKey,
+            senderName: membership.senderName,
+            ...(membership.username ? { username: membership.username } : {}),
+            ip: state.ip,
+            content,
+          },
+          {
+            onReply: (message) => {
+              this.broadcastToRoom(room, { type: "msg", message });
+            },
+            onError: (code, message) => {
+              this.sendError(state, code, message);
+            },
+          },
+        )
+        .catch((error: unknown) => {
+          this.logger.error(
+            `客服触发处理失败：${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+    }
   }
 
   private async handleHistory(

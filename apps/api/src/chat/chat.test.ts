@@ -1,14 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CHAT_BOT_ERROR_CODES,
+  CHAT_BOT_MENTION,
+  CHAT_BOT_NAME,
   CHAT_MESSAGE_MAX_LENGTH,
+  chatBotSettingsInputSchema,
+  chatBotSettingsSchema,
   chatClientMessageSchema,
+  chatErrorCodeSchema,
   chatGuestIdSchema,
   chatMessageSchema,
   chatNicknameSchema,
+  chatSenderKindSchema,
   chatServerMessageSchema,
   containsBannedWord,
+  isChatBotErrorCode,
   normalizeBannedWord,
   normalizeChatContent,
+  parseBotTrigger,
   validateChatContent,
   validateChatContentInput,
   validateChatNickname,
@@ -205,5 +214,94 @@ describe("聊天协议 schema", () => {
         message: "x",
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("聊天室客服（JIANGLIUER-570）：触发解析 / 错误码 / 设置 schema", () => {
+  test("含 @客服 才触发，取第一个 @客服 之后的文本作 query（去首尾空白）", () => {
+    expect(CHAT_BOT_MENTION).toBe("@客服");
+    expect(CHAT_BOT_NAME).toBe("客服");
+    expect(parseBotTrigger("普通消息")).toEqual({
+      triggered: false,
+      query: "",
+    });
+    expect(parseBotTrigger("@客服 怎么联系站长")).toEqual({
+      triggered: true,
+      query: "怎么联系站长",
+    });
+    expect(parseBotTrigger("你好 @客服   怎么联系站长 ")).toEqual({
+      triggered: true,
+      query: "怎么联系站长",
+    });
+    expect(parseBotTrigger("@客服")).toEqual({ triggered: true, query: "" });
+    expect(parseBotTrigger("  @客服   ")).toEqual({
+      triggered: true,
+      query: "",
+    });
+    expect(parseBotTrigger("@客服 第一问 @客服 第二问")).toEqual({
+      triggered: true,
+      query: "第一问 @客服 第二问",
+    });
+    expect(parseBotTrigger("找客服聊天")).toEqual({
+      triggered: false,
+      query: "",
+    });
+  });
+
+  test("senderKind 支持 bot；BOT_* 错误码进入协议且可判别", () => {
+    expect(chatSenderKindSchema.parse("bot")).toBe("bot");
+    expect(
+      chatMessageSchema.safeParse({
+        id: "m1",
+        room: "public",
+        senderKind: "bot",
+        senderKey: "bot",
+        senderName: "客服",
+        content: "回答",
+        createdAt: "2026-12-31T00:00:00.000Z",
+        deleted: false,
+      }).success,
+    ).toBe(true);
+    for (const code of [
+      "BOT_DISABLED",
+      "BOT_LIMITED",
+      "BOT_UNAVAILABLE",
+      "BOT_BAD_TRIGGER",
+      "BOT_BUSY",
+    ] as const) {
+      expect(CHAT_BOT_ERROR_CODES).toContain(code);
+      expect(chatErrorCodeSchema.safeParse(code).success).toBe(true);
+      expect(isChatBotErrorCode(code)).toBe(true);
+      expect(
+        chatServerMessageSchema.safeParse({
+          type: "error",
+          code,
+          message: "x",
+        }).success,
+      ).toBe(true);
+    }
+    expect(isChatBotErrorCode("RATE_LIMITED")).toBe(false);
+    expect(isChatBotErrorCode("BOT_OTHER")).toBe(false);
+  });
+
+  test("客服设置 schema：enabled 布尔 + dailyLimit 正整数（1..上限）", () => {
+    expect(
+      chatBotSettingsInputSchema.parse({ enabled: true, dailyLimit: 200 }),
+    ).toEqual({ enabled: true, dailyLimit: 200 });
+    expect(
+      chatBotSettingsSchema.safeParse({ enabled: false, dailyLimit: 1 })
+        .success,
+    ).toBe(true);
+    for (const bad of [
+      { enabled: true, dailyLimit: 0 },
+      { enabled: true, dailyLimit: -1 },
+      { enabled: true, dailyLimit: 1.5 },
+      { enabled: true, dailyLimit: 100_001 },
+      { enabled: "yes", dailyLimit: 10 },
+      { enabled: true },
+      { dailyLimit: 10 },
+    ]) {
+      expect(chatBotSettingsInputSchema.safeParse(bad).success).toBe(false);
+    }
   });
 });
