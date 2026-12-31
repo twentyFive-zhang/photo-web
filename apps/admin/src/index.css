@@ -25,38 +25,84 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Dify 悬浮聊天窗口（ADR 0009）：embed.min.js 内联写死宽度，这里用 !important 覆盖为随视口自适应。
- * 桌面：24rem–36rem 之间按 34vw 缩放；≤640px：左右各留 1rem 占满。
- * 移动端宽度取 min(100vw - 2rem, 100% - 2rem)：100vw 含经典滚动条宽度，100% 按 ICB
- * （iframe 直接挂 body）排除滚动条，取小避免左缘被裁；若 Dify 未来把 iframe 嵌入其他定位容器需复验。
- * 竖排让位（JIANGLIUER-575）：后台右下角 Dify 气泡贴角（bottom 1rem，48px 高），聊天室球在其上方
- * （bottom 4.75rem），两面板都在两球上方展开。Dify 脚本算出的窗口 bottom 只到 4.75rem，会盖住聊天室球，
- * 这里覆盖到 8.5rem（= 4.75rem + 48px 球 + 12px 间隙）与聊天面板底缘对齐；max-height 同步扣除
- * 8.5rem + 1rem 顶部安全距，避免小屏顶部出屏（内联 style 无 !important，会被这些规则覆盖）。
+/* Dify 悬浮聊天窗口（ADR 0009）：embed.min.js 内联写死宽度与 position: absolute，这里用 !important 覆盖。
+ * 桌面（JIANGLIUER-579）：iframe 直接挂 body（无 positioned 祖先），absolute 的包含块是文档顶部 ICB，
+ * 页面滚动后弹窗随文档移出视口、与固定 Dify 气泡脱节；改为 position: fixed 相对视口粘附在 Dify 气泡
+ * 上方 12px：bottom = 气泡 bottom(1rem) + 气泡高(48px) + 12px = 4.75rem（沿用 embed 自带公式），
+ * right 与气泡右缘对齐 1rem；max-height 扣除底部 4.75rem + 顶部安全 1rem。打开/关闭不改变
+ * scrollY、不产生页面溢出/横向滚动。宽度桌面：24rem–36rem 之间按 34vw 缩放（JIANGLIUER-538）。
  * 注意：不要在本文件写气泡按钮的 id（Dify 注入样式的清理判据），否则开发模式会误删后台样式。 */
 #dify-chatbot-bubble-window {
+  position: fixed !important;
+  top: auto !important;
+  left: auto !important;
+  right: var(--dify-chatbot-bubble-button-right, 1rem) !important;
+  bottom: calc(
+    var(--dify-chatbot-bubble-button-bottom, 1rem) +
+    var(--dify-chatbot-bubble-button-height, 48px) +
+    12px
+  ) !important;
   width: clamp(24rem, 34vw, 36rem) !important;
   max-width: calc(100vw - 2rem) !important;
-  bottom: 8.5rem !important;
-  max-height: calc(100dvh - 8.5rem - 1rem) !important;
+  max-height: calc(100dvh - 4.75rem - 1rem) !important;
 }
 
-/* 展开态（embed 内联 width: 48%）：保持更大窗口，同时避免移动端 min-width:24rem 溢出；
+/* 展开态（embed 内联 width: 48% 且同样是 position: absolute）：同样 fixed 粘附在 Dify 气泡上方；
+ * 保持更大窗口，同时避免移动端 min-width:24rem 溢出；
  * 内联 min-height: 36.25rem 在短屏会压过 max-height 顶出顶部，故归零让 max-height 生效。 */
 #dify-chatbot-bubble-window[style*="width: 48%"] {
+  position: fixed !important;
+  top: auto !important;
+  left: auto !important;
+  right: var(--dify-chatbot-bubble-button-right, 1rem) !important;
+  bottom: calc(
+    var(--dify-chatbot-bubble-button-bottom, 1rem) +
+    var(--dify-chatbot-bubble-button-height, 48px) +
+    12px
+  ) !important;
   width: clamp(24rem, 48vw, 40rem) !important;
   min-width: 0 !important;
   max-width: calc(100vw - 2rem) !important;
-  bottom: 8.5rem !important;
-  max-height: calc(100dvh - 8.5rem - 1rem) !important;
+  max-height: calc(100dvh - 4.75rem - 1rem) !important;
   min-height: 0 !important;
 }
 
+/* 移动端（≤640px，与 embed 的 window.innerWidth <= 640 判断一致，JIANGLIUER-579）：
+ * Dify 窗口改底部抽屉（近全宽、贴底、顶部圆角、高 min(85dvh, 640px)）；
+ * body::after 遮罩（z-index 2147483639：Dify 窗口 2147483640 之下、页面/聊天室 z-40 之上），
+ * 点遮罩关闭由 use-dify-chat-widget 的 body 点击监听触发 Dify 气泡按钮；
+ * 抽屉打开时把 Dify 气泡（bottom: var(--dify-chatbot-bubble-button-bottom)）抬到抽屉上沿之上（X 即关闭）；
+ * 聊天室移动 drawer 打开时（根容器 data-drawer-open="true"）再把 Dify 气泡移出视口，避免浮在 drawer 上。 */
 @media (max-width: 640px) {
   #dify-chatbot-bubble-window,
   #dify-chatbot-bubble-window[style*="width: 48%"] {
-    width: min(calc(100vw - 2rem), calc(100% - 2rem)) !important;
+    position: fixed !important;
+    top: auto !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
     min-width: 0 !important;
-    max-width: calc(100vw - 2rem) !important;
+    height: min(85dvh, 640px) !important;
+    max-height: 85dvh !important;
+    min-height: 0 !important;
+    border-radius: 1rem 1rem 0 0 !important;
+  }
+
+  body:has(#dify-chatbot-bubble-window:not([style*="display: none"]))::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 2147483639;
+  }
+
+  body:has(#dify-chatbot-bubble-window:not([style*="display: none"])) {
+    --dify-chatbot-bubble-button-bottom: calc(min(85dvh, 640px) + 0.5rem);
+  }
+
+  body:has([data-slot="chat-widget"][data-drawer-open="true"]) {
+    --dify-chatbot-bubble-button-bottom: -10rem;
   }
 }

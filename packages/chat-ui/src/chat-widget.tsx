@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   ChatClient,
   type ChatClientStatus,
@@ -39,6 +40,11 @@ import {
   shouldStartBotTyping,
 } from "./chat-items";
 import { generateGuestId, resolveGuestIdentity } from "./guest-identity";
+import {
+  CHAT_DRAWER_HEIGHT,
+  CHAT_MOBILE_MEDIA_QUERY,
+  lockChatBackgroundScroll,
+} from "./mobile-drawer";
 import { Bubble } from "./ui/bubble";
 import { Button } from "./ui/button";
 import {
@@ -126,6 +132,8 @@ export function ChatWidget({
 
   const [hydrated, setHydrated] = useState(false);
   const [open, setOpen] = useState(false);
+  /** 移动端（≤640px）面板改底部 drawer；SSR/首帧按桌面渲染，客户端挂载后按 matchMedia 更新。 */
+  const [isMobile, setIsMobile] = useState(false);
   const [status, setStatus] = useState<ChatClientStatus>("idle");
   const [messages, setMessages] = useState<ChatMessageView[]>([]);
   const [online, setOnline] = useState(0);
@@ -173,6 +181,39 @@ export function ChatWidget({
       setUnread(0);
     }
   }, [open]);
+
+  // 移动端断点订阅（与 Dify embed 的 window.innerWidth <= 640 一致，JIANGLIUER-579）。
+  useEffect(() => {
+    const media = window.matchMedia(CHAT_MOBILE_MEDIA_QUERY);
+    const sync = () => setIsMobile(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  const mobileDrawerOpen = isMobile && open;
+
+  // 移动端抽屉打开时锁背景滚动，关闭/卸载恢复原值（JIANGLIUER-579）。
+  useEffect(() => {
+    if (!mobileDrawerOpen) {
+      return;
+    }
+    return lockChatBackgroundScroll(document.documentElement, document.body);
+  }, [mobileDrawerOpen]);
+
+  // 移动端抽屉按 Esc 关闭（JIANGLIUER-579）。
+  useEffect(() => {
+    if (!mobileDrawerOpen) {
+      return;
+    }
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileDrawerOpen]);
 
   // 访客模式：从 localStorage 恢复 guestId / 昵称；用户模式无需恢复。
   useEffect(() => {
@@ -645,6 +686,343 @@ export function ChatWidget({
   const rootBottomPx = 20 + extraBottomPx;
   const panelHeight = `min(560px, calc(100dvh - ${96 + extraBottomPx}px))`;
 
+  // 面板主体在桌面浮动面板与移动端底部抽屉间复用（JIANGLIUER-579）。
+  const renderPanelBody = () => (
+    <>
+      {botToast && (
+        <div
+          className="pointer-events-none absolute inset-x-3 bottom-24 z-10 rounded-lg border border-neutral-700 bg-neutral-800/95 px-3 py-2 text-center text-xs text-neutral-100 shadow-lg"
+          role="status"
+        >
+          {botToast}
+        </div>
+      )}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-800 px-4 py-3">
+        <div className="min-w-0">
+          <h2 className="truncate text-sm font-medium text-neutral-100">
+            {heading}
+          </h2>
+          {!needsNickname && !fatalError && (
+            <p className="mt-0.5 flex items-center gap-1.5 text-xs text-neutral-400">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 rounded-full",
+                  status === "connected" ? "bg-emerald-400" : "bg-neutral-600",
+                )}
+              />
+              {`${online} 人在线`}
+            </p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {isGuest && hasGuestIdentity && (
+            <Button
+              aria-label="修改昵称"
+              onClick={() => {
+                setEditingNickname(true);
+                setNicknameInput(nickname);
+                setNicknameError(null);
+              }}
+              size="icon-sm"
+              title="修改昵称"
+              type="button"
+              variant="ghost"
+            >
+              <Pencil size={14} />
+            </Button>
+          )}
+          <Button
+            aria-label="收起聊天"
+            onClick={() => setOpen(false)}
+            size="icon-sm"
+            title="收起"
+            type="button"
+            variant="ghost"
+          >
+            <X size={16} />
+          </Button>
+        </div>
+      </header>
+
+      {editingNickname && (
+        <form
+          className="shrink-0 border-b border-neutral-800 px-4 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            handleSaveNickname();
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <input
+              aria-label="新昵称"
+              className="h-7 min-w-0 flex-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 text-xs text-neutral-100 outline-none placeholder:text-neutral-500 focus:border-neutral-500"
+              onChange={(event) => {
+                setNicknameInput(event.target.value);
+                if (nicknameError) {
+                  setNicknameError(null);
+                }
+              }}
+              placeholder="新昵称（最多 20 字）"
+              value={nicknameInput}
+            />
+            <Button size="sm" type="submit">
+              保存
+            </Button>
+            <Button
+              onClick={() => {
+                setEditingNickname(false);
+                setNicknameError(null);
+              }}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              取消
+            </Button>
+          </div>
+          {nicknameError && (
+            <p className="mt-1 text-xs text-red-400">{nicknameError}</p>
+          )}
+        </form>
+      )}
+
+      {needsNickname ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center">
+          <div className="flex size-12 items-center justify-center rounded-full bg-neutral-800 text-neutral-200">
+            <MessageCircle size={22} />
+          </div>
+          <div className="space-y-1">
+            <p className="text-base font-medium text-neutral-100">你好 👋</p>
+            <p className="text-sm text-neutral-400">
+              欢迎来到{heading}，输入一个昵称开始聊天吧
+            </p>
+          </div>
+          <form
+            className="flex w-full max-w-xs flex-col gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              handleStartGuest();
+            }}
+          >
+            <input
+              aria-label="昵称"
+              className="h-9 w-full rounded-lg border border-neutral-700 bg-neutral-900 px-3 text-sm text-neutral-100 outline-none placeholder:text-neutral-500 focus:border-neutral-500"
+              onChange={(event) => {
+                setNicknameInput(event.target.value);
+                if (nicknameError) {
+                  setNicknameError(null);
+                }
+              }}
+              placeholder="你的昵称（最多 20 字）"
+              value={nicknameInput}
+            />
+            {nicknameError && (
+              <p className="text-left text-xs text-red-400">{nicknameError}</p>
+            )}
+            <Button type="submit">开始聊天</Button>
+          </form>
+        </div>
+      ) : fatalError ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="text-sm text-neutral-300">{fatalError}</p>
+          <Button
+            onClick={handleRetry}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            重新连接
+          </Button>
+        </div>
+      ) : (
+        <>
+          <MessageScroller
+            firstItemId={firstItemId}
+            hasMore={hasMore}
+            header={loadingMore ? <Marker>加载更早消息…</Marker> : undefined}
+            loadingMore={loadingMore}
+            onLoadMore={handleLoadMore}
+          >
+            {clearedNotice && <Marker>聊天室已清空</Marker>}
+            {items.length === 0 && statusLabel === null && (
+              <p className="px-4 py-10 text-center text-xs text-neutral-500">
+                还没有消息，来说第一句吧
+              </p>
+            )}
+            {items.map((item) => {
+              if (item.kind === "date") {
+                return <Marker key={item.key}>{item.label}</Marker>;
+              }
+              if (item.kind === "recalled") {
+                return <Marker key={item.key}>已撤回</Marker>;
+              }
+              const message = item.message;
+              const createdAt = new Date(message.createdAt);
+              const timeLabel = Number.isNaN(createdAt.getTime())
+                ? ""
+                : formatChatTime(createdAt);
+              const canDelete = showModeration && canModerate;
+              const canRecall = showModeration && !canModerate && item.own;
+              return (
+                <Message align={item.own ? "end" : "start"} key={item.key}>
+                  {!item.own &&
+                    (item.fromBot ? (
+                      <span
+                        aria-hidden="true"
+                        className="flex size-7 shrink-0 select-none items-center justify-center rounded-full bg-neutral-800 text-neutral-300"
+                        data-slot="message-avatar"
+                      >
+                        <Bot size={15} />
+                      </span>
+                    ) : (
+                      <MessageAvatar name={message.senderName} />
+                    ))}
+                  <MessageContent>
+                    <MessageMeta align={item.own ? "end" : "start"}>
+                      {!item.own && (
+                        <span className="font-medium text-neutral-400">
+                          {message.senderName}
+                        </span>
+                      )}
+                      <time dateTime={message.createdAt}>{timeLabel}</time>
+                    </MessageMeta>
+                    <div
+                      className={cn(
+                        "flex flex-col gap-1",
+                        item.own ? "items-end" : "items-start",
+                      )}
+                    >
+                      <Bubble variant={item.own ? "default" : "secondary"}>
+                        {message.content}
+                      </Bubble>
+                      {(canDelete || canRecall) && (
+                        <div
+                          className={cn(
+                            "flex items-center gap-2 px-1",
+                            item.own && "justify-end",
+                          )}
+                        >
+                          {canDelete ? (
+                            <button
+                              className="text-[11px] text-neutral-500 transition-colors hover:text-red-400"
+                              onClick={() =>
+                                void moderateMessage(message.id, "delete")
+                              }
+                              type="button"
+                            >
+                              删除
+                            </button>
+                          ) : (
+                            <button
+                              className="text-[11px] text-neutral-500 transition-colors hover:text-neutral-200"
+                              onClick={() =>
+                                void moderateMessage(message.id, "recall")
+                              }
+                              type="button"
+                            >
+                              撤回
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </MessageContent>
+                </Message>
+              );
+            })}
+            {botTyping && <Marker>{`${CHAT_BOT_NAME}正在输入…`}</Marker>}
+            {statusLabel !== null && (
+              <Marker>
+                {statusLabel}
+                {status === "closed" && (
+                  <button
+                    className="ml-1 underline underline-offset-2 hover:text-neutral-300"
+                    onClick={handleRetry}
+                    type="button"
+                  >
+                    重新连接
+                  </button>
+                )}
+              </Marker>
+            )}
+          </MessageScroller>
+
+          <div
+            className="shrink-0 border-t border-neutral-800 p-2.5"
+            style={
+              mobileDrawerOpen
+                ? {
+                    paddingBottom:
+                      "calc(0.625rem + env(safe-area-inset-bottom))",
+                  }
+                : undefined
+            }
+          >
+            {errorText && (
+              <p className="mb-1.5 px-1 text-xs text-red-400">{errorText}</p>
+            )}
+            <div className="mb-1.5 flex items-center gap-1.5 px-0.5">
+              <button
+                aria-label="提及客服"
+                className="shrink-0 rounded-full border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300 transition-colors hover:border-neutral-500 hover:text-neutral-100"
+                onClick={handleInsertBotMention}
+                type="button"
+              >
+                {CHAT_BOT_MENTION}
+              </button>
+              <span className="truncate text-[11px] text-neutral-500">
+                {`输入 ${CHAT_BOT_MENTION} 向客服提问`}
+              </span>
+            </div>
+            <InputGroup>
+              <InputGroupTextarea
+                aria-label="聊天输入框"
+                onChange={handleDraftChange}
+                onKeyDown={handleDraftKeyDown}
+                placeholder={
+                  status === "connected"
+                    ? `以 ${selfDisplayName || "我"} 的身份说点什么…（${CHAT_BOT_MENTION} 可咨询客服）`
+                    : "连接中…"
+                }
+                ref={draftRef}
+                rows={1}
+                value={draft}
+              />
+              <InputGroupAddon>
+                <div className="flex flex-col items-end gap-1">
+                  {draft.length > 0 && (
+                    <span
+                      className={cn(
+                        "text-[10px]",
+                        draftLength > CHAT_MESSAGE_MAX_LENGTH
+                          ? "text-red-400"
+                          : "text-neutral-500",
+                      )}
+                    >
+                      {`${draftLength}/${CHAT_MESSAGE_MAX_LENGTH}`}
+                    </span>
+                  )}
+                  <Button
+                    aria-label="发送消息"
+                    disabled={
+                      draft.trim().length === 0 || status !== "connected"
+                    }
+                    onClick={handleSend}
+                    size="icon-sm"
+                    type="button"
+                  >
+                    <Send size={15} />
+                  </Button>
+                </div>
+              </InputGroupAddon>
+            </InputGroup>
+          </div>
+        </>
+      )}
+    </>
+  );
+
   return (
     <div
       className={cn("fixed z-40 flex flex-col gap-3", sideClass, className)}
@@ -652,346 +1030,42 @@ export function ChatWidget({
       data-position={position}
       data-room={room}
       data-slot="chat-widget"
+      data-drawer-open={mobileDrawerOpen ? "true" : undefined}
     >
-      {open && (
+      {open && !isMobile && (
         <section
           aria-label={heading}
           className="relative flex w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl"
           style={{ height: panelHeight }}
         >
-          {botToast && (
-            <div
-              className="pointer-events-none absolute inset-x-3 bottom-24 z-10 rounded-lg border border-neutral-700 bg-neutral-800/95 px-3 py-2 text-center text-xs text-neutral-100 shadow-lg"
-              role="status"
-            >
-              {botToast}
-            </div>
-          )}
-          <header className="flex shrink-0 items-center justify-between gap-2 border-b border-neutral-800 px-4 py-3">
-            <div className="min-w-0">
-              <h2 className="truncate text-sm font-medium text-neutral-100">
-                {heading}
-              </h2>
-              {!needsNickname && !fatalError && (
-                <p className="mt-0.5 flex items-center gap-1.5 text-xs text-neutral-400">
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      status === "connected"
-                        ? "bg-emerald-400"
-                        : "bg-neutral-600",
-                    )}
-                  />
-                  {`${online} 人在线`}
-                </p>
-              )}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {isGuest && hasGuestIdentity && (
-                <Button
-                  aria-label="修改昵称"
-                  onClick={() => {
-                    setEditingNickname(true);
-                    setNicknameInput(nickname);
-                    setNicknameError(null);
-                  }}
-                  size="icon-sm"
-                  title="修改昵称"
-                  type="button"
-                  variant="ghost"
-                >
-                  <Pencil size={14} />
-                </Button>
-              )}
-              <Button
-                aria-label="收起聊天"
-                onClick={() => setOpen(false)}
-                size="icon-sm"
-                title="收起"
-                type="button"
-                variant="ghost"
-              >
-                <X size={16} />
-              </Button>
-            </div>
-          </header>
-
-          {editingNickname && (
-            <form
-              className="shrink-0 border-b border-neutral-800 px-4 py-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                handleSaveNickname();
-              }}
-            >
-              <div className="flex items-center gap-2">
-                <input
-                  aria-label="新昵称"
-                  className="h-7 min-w-0 flex-1 rounded-md border border-neutral-700 bg-neutral-900 px-2 text-xs text-neutral-100 outline-none placeholder:text-neutral-500 focus:border-neutral-500"
-                  onChange={(event) => {
-                    setNicknameInput(event.target.value);
-                    if (nicknameError) {
-                      setNicknameError(null);
-                    }
-                  }}
-                  placeholder="新昵称（最多 20 字）"
-                  value={nicknameInput}
-                />
-                <Button size="sm" type="submit">
-                  保存
-                </Button>
-                <Button
-                  onClick={() => {
-                    setEditingNickname(false);
-                    setNicknameError(null);
-                  }}
-                  size="sm"
-                  type="button"
-                  variant="ghost"
-                >
-                  取消
-                </Button>
-              </div>
-              {nicknameError && (
-                <p className="mt-1 text-xs text-red-400">{nicknameError}</p>
-              )}
-            </form>
-          )}
-
-          {needsNickname ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center">
-              <div className="flex size-12 items-center justify-center rounded-full bg-neutral-800 text-neutral-200">
-                <MessageCircle size={22} />
-              </div>
-              <div className="space-y-1">
-                <p className="text-base font-medium text-neutral-100">
-                  你好 👋
-                </p>
-                <p className="text-sm text-neutral-400">
-                  欢迎来到{heading}，输入一个昵称开始聊天吧
-                </p>
-              </div>
-              <form
-                className="flex w-full max-w-xs flex-col gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  handleStartGuest();
-                }}
-              >
-                <input
-                  aria-label="昵称"
-                  className="h-9 w-full rounded-lg border border-neutral-700 bg-neutral-900 px-3 text-sm text-neutral-100 outline-none placeholder:text-neutral-500 focus:border-neutral-500"
-                  onChange={(event) => {
-                    setNicknameInput(event.target.value);
-                    if (nicknameError) {
-                      setNicknameError(null);
-                    }
-                  }}
-                  placeholder="你的昵称（最多 20 字）"
-                  value={nicknameInput}
-                />
-                {nicknameError && (
-                  <p className="text-left text-xs text-red-400">
-                    {nicknameError}
-                  </p>
-                )}
-                <Button type="submit">开始聊天</Button>
-              </form>
-            </div>
-          ) : fatalError ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-              <p className="text-sm text-neutral-300">{fatalError}</p>
-              <Button
-                onClick={handleRetry}
-                size="sm"
-                type="button"
-                variant="secondary"
-              >
-                重新连接
-              </Button>
-            </div>
-          ) : (
-            <>
-              <MessageScroller
-                firstItemId={firstItemId}
-                hasMore={hasMore}
-                header={
-                  loadingMore ? <Marker>加载更早消息…</Marker> : undefined
-                }
-                loadingMore={loadingMore}
-                onLoadMore={handleLoadMore}
-              >
-                {clearedNotice && <Marker>聊天室已清空</Marker>}
-                {items.length === 0 && statusLabel === null && (
-                  <p className="px-4 py-10 text-center text-xs text-neutral-500">
-                    还没有消息，来说第一句吧
-                  </p>
-                )}
-                {items.map((item) => {
-                  if (item.kind === "date") {
-                    return <Marker key={item.key}>{item.label}</Marker>;
-                  }
-                  if (item.kind === "recalled") {
-                    return <Marker key={item.key}>已撤回</Marker>;
-                  }
-                  const message = item.message;
-                  const createdAt = new Date(message.createdAt);
-                  const timeLabel = Number.isNaN(createdAt.getTime())
-                    ? ""
-                    : formatChatTime(createdAt);
-                  const canDelete = showModeration && canModerate;
-                  const canRecall = showModeration && !canModerate && item.own;
-                  return (
-                    <Message align={item.own ? "end" : "start"} key={item.key}>
-                      {!item.own &&
-                        (item.fromBot ? (
-                          <span
-                            aria-hidden="true"
-                            className="flex size-7 shrink-0 select-none items-center justify-center rounded-full bg-neutral-800 text-neutral-300"
-                            data-slot="message-avatar"
-                          >
-                            <Bot size={15} />
-                          </span>
-                        ) : (
-                          <MessageAvatar name={message.senderName} />
-                        ))}
-                      <MessageContent>
-                        <MessageMeta align={item.own ? "end" : "start"}>
-                          {!item.own && (
-                            <span className="font-medium text-neutral-400">
-                              {message.senderName}
-                            </span>
-                          )}
-                          <time dateTime={message.createdAt}>{timeLabel}</time>
-                        </MessageMeta>
-                        <div
-                          className={cn(
-                            "flex flex-col gap-1",
-                            item.own ? "items-end" : "items-start",
-                          )}
-                        >
-                          <Bubble variant={item.own ? "default" : "secondary"}>
-                            {message.content}
-                          </Bubble>
-                          {(canDelete || canRecall) && (
-                            <div
-                              className={cn(
-                                "flex items-center gap-2 px-1",
-                                item.own && "justify-end",
-                              )}
-                            >
-                              {canDelete ? (
-                                <button
-                                  className="text-[11px] text-neutral-500 transition-colors hover:text-red-400"
-                                  onClick={() =>
-                                    void moderateMessage(message.id, "delete")
-                                  }
-                                  type="button"
-                                >
-                                  删除
-                                </button>
-                              ) : (
-                                <button
-                                  className="text-[11px] text-neutral-500 transition-colors hover:text-neutral-200"
-                                  onClick={() =>
-                                    void moderateMessage(message.id, "recall")
-                                  }
-                                  type="button"
-                                >
-                                  撤回
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </MessageContent>
-                    </Message>
-                  );
-                })}
-                {botTyping && <Marker>{`${CHAT_BOT_NAME}正在输入…`}</Marker>}
-                {statusLabel !== null && (
-                  <Marker>
-                    {statusLabel}
-                    {status === "closed" && (
-                      <button
-                        className="ml-1 underline underline-offset-2 hover:text-neutral-300"
-                        onClick={handleRetry}
-                        type="button"
-                      >
-                        重新连接
-                      </button>
-                    )}
-                  </Marker>
-                )}
-              </MessageScroller>
-
-              <div className="shrink-0 border-t border-neutral-800 p-2.5">
-                {errorText && (
-                  <p className="mb-1.5 px-1 text-xs text-red-400">
-                    {errorText}
-                  </p>
-                )}
-                <div className="mb-1.5 flex items-center gap-1.5 px-0.5">
-                  <button
-                    aria-label="提及客服"
-                    className="shrink-0 rounded-full border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300 transition-colors hover:border-neutral-500 hover:text-neutral-100"
-                    onClick={handleInsertBotMention}
-                    type="button"
-                  >
-                    {CHAT_BOT_MENTION}
-                  </button>
-                  <span className="truncate text-[11px] text-neutral-500">
-                    {`输入 ${CHAT_BOT_MENTION} 向客服提问`}
-                  </span>
-                </div>
-                <InputGroup>
-                  <InputGroupTextarea
-                    aria-label="聊天输入框"
-                    onChange={handleDraftChange}
-                    onKeyDown={handleDraftKeyDown}
-                    placeholder={
-                      status === "connected"
-                        ? `以 ${selfDisplayName || "我"} 的身份说点什么…（${CHAT_BOT_MENTION} 可咨询客服）`
-                        : "连接中…"
-                    }
-                    ref={draftRef}
-                    rows={1}
-                    value={draft}
-                  />
-                  <InputGroupAddon>
-                    <div className="flex flex-col items-end gap-1">
-                      {draft.length > 0 && (
-                        <span
-                          className={cn(
-                            "text-[10px]",
-                            draftLength > CHAT_MESSAGE_MAX_LENGTH
-                              ? "text-red-400"
-                              : "text-neutral-500",
-                          )}
-                        >
-                          {`${draftLength}/${CHAT_MESSAGE_MAX_LENGTH}`}
-                        </span>
-                      )}
-                      <Button
-                        aria-label="发送消息"
-                        disabled={
-                          draft.trim().length === 0 || status !== "connected"
-                        }
-                        onClick={handleSend}
-                        size="icon-sm"
-                        type="button"
-                      >
-                        <Send size={15} />
-                      </Button>
-                    </div>
-                  </InputGroupAddon>
-                </InputGroup>
-              </div>
-            </>
-          )}
+          {renderPanelBody()}
         </section>
       )}
+
+      {mobileDrawerOpen &&
+        createPortal(
+          <>
+            <button
+              aria-label="关闭聊天"
+              className="fixed inset-0 z-50 bg-black/60"
+              onClick={() => setOpen(false)}
+              type="button"
+            />
+            <section
+              aria-label={heading}
+              aria-modal="true"
+              className="fixed inset-x-0 bottom-0 z-50 flex flex-col overflow-hidden rounded-t-2xl border-t border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl"
+              role="dialog"
+              style={{
+                height: CHAT_DRAWER_HEIGHT,
+                overscrollBehavior: "contain",
+              }}
+            >
+              {renderPanelBody()}
+            </section>
+          </>,
+          document.body,
+        )}
 
       <button
         aria-expanded={open}
