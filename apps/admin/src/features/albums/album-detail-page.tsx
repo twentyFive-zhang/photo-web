@@ -462,7 +462,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   return (
     <main className="mx-auto flex-1 w-full max-w-6xl space-y-6 p-4 sm:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1 break-words">
           <Link
             className="text-sm text-neutral-500 hover:text-white"
             to="/albums"
@@ -493,7 +493,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
           )}
         </div>
         {album && (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
             <Button
               onClick={() => setEditOpen(true)}
               type="button"
@@ -902,25 +902,32 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 />
               </label>
 
-              {/* 右上角徽标堆叠：封面/所有者 + 深度图状态 */}
-              <div className="absolute top-2 right-2 flex flex-col items-end gap-1">
+              {/* 右上角徽标堆叠：封面/所有者 + 深度图状态；限宽避让左上角选择框，
+                  长昵称截断不撑出卡片、不挡选择框点击 */}
+              <div className="absolute top-2 right-2 flex max-w-[calc(100%-2.5rem)] flex-col items-end gap-1">
                 {isCover && <Badge variant="secondary">封面</Badge>}
                 {isSuperAdmin && !isCover && (
-                  <Badge title={photo.ownerUsername} variant="secondary">
-                    {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
+                  <Badge
+                    className="max-w-full"
+                    title={photo.ownerUsername}
+                    variant="secondary"
+                  >
+                    <span className="min-w-0 truncate">
+                      {displayNameOf(photo.ownerNickname, photo.ownerUsername)}
+                    </span>
                   </Badge>
                 )}
                 <DepthBadge depth={photo.depth} />
               </div>
 
-              {/* 操作按钮：手机无常显 hover，小屏直接展示 */}
-              <div className="absolute inset-x-0 bottom-0 flex flex-wrap gap-1 bg-black/70 p-2 sm:hidden sm:group-hover:flex">
+              {/* 操作按钮：手机无常显 hover，小屏直接展示（紧凑尺寸，320px 下不遮挡选择框） */}
+              <div className="absolute inset-x-0 bottom-0 flex flex-wrap gap-0.5 bg-black/70 p-1 sm:hidden sm:group-hover:flex">
                 <Button
                   aria-label="上移"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
+                  className="rounded border border-neutral-600"
                   disabled={index === 0}
                   onClick={() => move(photo.id, -1)}
-                  size="sm"
+                  size="icon-sm"
                   type="button"
                   variant="outline"
                 >
@@ -928,10 +935,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 </Button>
                 <Button
                   aria-label="下移"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
+                  className="rounded border border-neutral-600"
                   disabled={index === photos.length - 1}
                   onClick={() => move(photo.id, 1)}
-                  size="sm"
+                  size="icon-sm"
                   type="button"
                   variant="outline"
                 >
@@ -939,9 +946,9 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 </Button>
                 <Button
                   aria-label="编辑"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
+                  className="rounded border border-neutral-600"
                   onClick={() => setEditing(photo)}
-                  size="sm"
+                  size="icon-sm"
                   type="button"
                   variant="outline"
                 >
@@ -950,9 +957,9 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 {canParallax && (
                   <Button
                     aria-label="视差渲染"
-                    className="rounded border border-neutral-600 px-1.5 py-0.5"
+                    className="rounded border border-neutral-600"
                     onClick={() => openParallax(photo)}
-                    size="sm"
+                    size="icon-sm"
                     type="button"
                     variant="outline"
                   >
@@ -961,10 +968,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 )}
                 <Button
                   aria-label="设封面"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
+                  className="rounded border border-neutral-600"
                   disabled={isCover}
                   onClick={() => coverMutation.mutate(photo.id)}
-                  size="sm"
+                  size="icon-sm"
                   type="button"
                   variant="outline"
                 >
@@ -973,10 +980,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 {isSuperAdmin && photo.tenantId === user?.tenantId && (
                   <Button
                     aria-label="入精选"
-                    className="rounded border border-neutral-600 px-1.5 py-0.5"
+                    className="rounded border border-neutral-600"
                     disabled={featuredIds.has(photo.id)}
                     onClick={() => addFeaturedMutation.mutate(photo.id)}
-                    size="sm"
+                    size="icon-sm"
                     type="button"
                     variant="outline"
                   >
@@ -986,10 +993,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 {isSuperAdmin && (
                   <Button
                     aria-label="从网盘重建变体"
-                    className="rounded border border-neutral-600 px-1.5 py-0.5"
+                    className="rounded border border-neutral-600"
                     disabled={rebuildMutation.isPending}
                     onClick={() => rebuildMutation.mutate(photo.id)}
-                    size="sm"
+                    size="icon-sm"
                     type="button"
                     variant="outline"
                   >
@@ -998,10 +1005,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 )}
                 <Button
                   aria-label="移出专辑"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
+                  className="rounded border border-neutral-600"
                   disabled={batchRemoveMutation.isPending}
                   onClick={() => batchRemoveMutation.mutate([photo.id])}
-                  size="sm"
+                  size="icon-sm"
                   type="button"
                   variant="outline"
                 >
@@ -1009,10 +1016,10 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 </Button>
                 <Button
                   aria-label="删除"
-                  className="rounded border border-neutral-600 px-1.5 py-0.5"
+                  className="rounded border border-neutral-600"
                   disabled={deleteMutation.isPending}
                   onClick={() => setDeletePhotoId(photo.id)}
-                  size="sm"
+                  size="icon-sm"
                   type="button"
                   variant="outline"
                 >

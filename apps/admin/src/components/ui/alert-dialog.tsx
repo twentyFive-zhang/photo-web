@@ -48,7 +48,7 @@ function AlertDialogContent({
       <AlertDialogOverlay />
       <AlertDialogPrimitive.Content
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border border-neutral-800 bg-neutral-950 p-6 shadow-lg",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-lg grid-cols-1 -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border border-neutral-800 bg-neutral-950 p-6 shadow-lg",
           className,
         )}
         data-slot="alert-dialog-content"
@@ -87,7 +87,7 @@ function AlertDialogTitle({
 }: ComponentProps<typeof AlertDialogPrimitive.Title>) {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("text-lg font-medium leading-none", className)}
+      className={cn("break-words text-lg font-medium leading-none", className)}
       data-slot="alert-dialog-title"
       {...props}
     />
