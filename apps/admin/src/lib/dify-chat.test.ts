@@ -6,10 +6,13 @@ import {
   DIFY_BUBBLE_BUTTON_ID,
   DIFY_BUBBLE_WINDOW_ID,
   DIFY_CHAT_ROUTE_SEGMENT,
+  DIFY_MOBILE_MEDIA_QUERY,
   type DifyChatConfig,
   type DifyChatDom,
   type DifyChatScriptOptions,
   difyEmbedScriptUrl,
+  installDifyMobileBackdropDismiss,
+  isDifyChatWindowOpen,
   resolveDifyChatSettings,
 } from "./dify-chat";
 
@@ -554,21 +557,217 @@ describe("createBrowserDifyChatDom", () => {
   });
 });
 
+describe("移动端 Dify 抽屉遮罩关闭（JIANGLIUER-579）", () => {
+  interface BackdropEnvOptions {
+    mobile: boolean;
+    windowStyle?: string;
+    withWindow?: boolean;
+    withButton?: boolean;
+  }
+
+  function createBackdropEnv(options: BackdropEnvOptions) {
+    const listeners = new Set<(event: MouseEvent) => void>();
+    const body = { id: "body" };
+    let clicks = 0;
+    const bubbleWindow = {
+      getAttribute: (name: string) =>
+        name === "style" ? (options.windowStyle ?? "") : null,
+    };
+    const button = {
+      click: () => {
+        clicks += 1;
+      },
+    };
+    const doc = {
+      body,
+      getElementById: (id: string) => {
+        if (id === DIFY_BUBBLE_WINDOW_ID) {
+          return options.withWindow === false ? null : bubbleWindow;
+        }
+        if (id === DIFY_BUBBLE_BUTTON_ID) {
+          return options.withButton === false ? null : button;
+        }
+        return null;
+      },
+      addEventListener: (
+        type: string,
+        listener: (event: MouseEvent) => void,
+      ) => {
+        if (type === "click") {
+          listeners.add(listener);
+        }
+      },
+      removeEventListener: (
+        type: string,
+        listener: (event: MouseEvent) => void,
+      ) => {
+        if (type === "click") {
+          listeners.delete(listener);
+        }
+      },
+    };
+    const win = {
+      matchMedia: (query: string) => ({
+        matches: options.mobile && query === DIFY_MOBILE_MEDIA_QUERY,
+      }),
+    };
+    const install = () =>
+      installDifyMobileBackdropDismiss(
+        win as unknown as Window,
+        doc as unknown as Document,
+      );
+    const dispatchClick = (target: unknown) => {
+      for (const listener of [...listeners]) {
+        listener({ target } as MouseEvent);
+      }
+    };
+    return {
+      body,
+      bubbleWindow,
+      button,
+      listeners,
+      install,
+      dispatchClick,
+      getClicks: () => clicks,
+    };
+  }
+
+  test("isDifyChatWindowOpen：节点存在且内联 style 未含 display: none", () => {
+    const lookup = (style: string | null) => ({
+      getElementById: (id: string) =>
+        id !== DIFY_BUBBLE_WINDOW_ID
+          ? null
+          : {
+              getAttribute: (name: string) => (name === "style" ? style : null),
+            },
+    });
+    expect(isDifyChatWindowOpen({ getElementById: () => null })).toBe(false);
+    expect(isDifyChatWindowOpen(lookup(null))).toBe(true);
+    expect(isDifyChatWindowOpen(lookup("display: block; width: 48%;"))).toBe(
+      true,
+    );
+    expect(isDifyChatWindowOpen(lookup("display: none;"))).toBe(false);
+    expect(isDifyChatWindowOpen(lookup("width: 48%; display: none;"))).toBe(
+      false,
+    );
+  });
+
+  test("移动端窗口展开时点 body 遮罩：触发 Dify 气泡按钮关闭", () => {
+    const env = createBackdropEnv({
+      mobile: true,
+      windowStyle: "display: block;",
+    });
+    const release = env.install();
+    expect(env.listeners.size).toBe(1);
+
+    env.dispatchClick(env.body);
+    expect(env.getClicks()).toBe(1);
+
+    release();
+    expect(env.listeners.size).toBe(0);
+    env.dispatchClick(env.body);
+    expect(env.getClicks()).toBe(1);
+  });
+
+  test("桌面端 / 点窗口或气泡自身 / 窗口已关闭：不触发气泡按钮", () => {
+    const desktop = createBackdropEnv({ mobile: false, windowStyle: "" });
+    desktop.install();
+    desktop.dispatchClick(desktop.body);
+    expect(desktop.getClicks()).toBe(0);
+
+    const mobile = createBackdropEnv({ mobile: true, windowStyle: "" });
+    mobile.install();
+    mobile.dispatchClick(mobile.bubbleWindow);
+    mobile.dispatchClick(mobile.button);
+    expect(mobile.getClicks()).toBe(0);
+
+    const closed = createBackdropEnv({
+      mobile: true,
+      windowStyle: "display: none;",
+    });
+    closed.install();
+    closed.dispatchClick(closed.body);
+    expect(closed.getClicks()).toBe(0);
+  });
+
+  test("气泡按钮缺失或窗口尚未注入：点击不抛错", () => {
+    const noButton = createBackdropEnv({
+      mobile: true,
+      withButton: false,
+    });
+    noButton.install();
+    expect(() => noButton.dispatchClick(noButton.body)).not.toThrow();
+
+    const noWindow = createBackdropEnv({
+      mobile: true,
+      withWindow: false,
+    });
+    noWindow.install();
+    expect(() => noWindow.dispatchClick(noWindow.body)).not.toThrow();
+    expect(noWindow.getClicks()).toBe(0);
+  });
+});
+
 describe("admin index.css", () => {
   test("不包含气泡按钮 id 字面量：避免开发模式 removeInjectedStyles 误删后台样式", async () => {
     const css = await Bun.file(new URL("../index.css", import.meta.url)).text();
     expect(css).not.toContain(`#${DIFY_BUBBLE_BUTTON_ID}`);
   });
 
-  test("悬浮球竖排定位：气泡变量与窗口让位/顶部安全高度规则", async () => {
+  test("桌面固定粘附：Dify 窗口 fixed 距气泡上方 12px（4.75rem），不再用 8.5rem 覆盖", async () => {
     const css = await Bun.file(new URL("../index.css", import.meta.url)).text();
+    const compact = css.replace(/\s+/g, " ");
     // 气泡贴右下 1rem，与聊天室球 right-4 右缘对齐（只写变量名，不写按钮 id 字面量）
     expect(css).toContain("--dify-chatbot-bubble-button-bottom: 1rem");
     expect(css).toContain("--dify-chatbot-bubble-button-right: 1rem");
-    // 窗口底缘抬到聊天室球上方（8.5rem），并限制高度避免小屏顶部出屏
-    expect(css).toContain("bottom: 8.5rem !important");
+    // 常态、展开态、移动端三处均改 position: fixed，top/left 归 auto，right 对齐气泡右缘
+    expect(
+      css.match(/position: fixed !important/g)?.length ?? 0,
+    ).toBeGreaterThanOrEqual(3);
+    expect(css).toContain("top: auto !important");
+    expect(css).toContain("left: auto !important");
     expect(css).toContain(
-      "max-height: calc(100dvh - 8.5rem - 1rem) !important",
+      "right: var(--dify-chatbot-bubble-button-right, 1rem) !important",
     );
+    // bottom 改用 embed 公式：气泡 bottom(1rem) + 气泡高(48px) + 12px 间隙 = 4.75rem
+    expect(compact).toContain(
+      "bottom: calc( var(--dify-chatbot-bubble-button-bottom, 1rem) + var(--dify-chatbot-bubble-button-height, 48px) + 12px ) !important",
+    );
+    // 高度上限扣除 4.75rem 底距 + 1rem 顶部安全距
+    expect(css).toContain(
+      "max-height: calc(100dvh - 4.75rem - 1rem) !important",
+    );
+    expect(css).not.toContain("8.5rem");
+  });
+
+  test("移动端底部抽屉：近全宽贴底圆角 + 遮罩 + 气泡抬升/聊天 drawer 打开时移出视口", async () => {
+    const css = await Bun.file(new URL("../index.css", import.meta.url)).text();
+    expect(css).toContain("@media (max-width: 640px)");
+    for (const rule of [
+      "left: 0 !important",
+      "right: 0 !important",
+      "bottom: 0 !important",
+      "width: 100% !important",
+      "max-width: 100% !important",
+      "min-width: 0 !important",
+      "height: min(85dvh, 640px) !important",
+      "max-height: 85dvh !important",
+      "border-radius: 1rem 1rem 0 0 !important",
+    ]) {
+      expect(css).toContain(rule);
+    }
+    // 遮罩：Dify 窗口可见时铺满视口，z-index 在 Dify 窗口 2147483640 之下
+    expect(css).toContain(
+      'body:has(#dify-chatbot-bubble-window:not([style*="display: none"]))::after',
+    );
+    expect(css).toContain("z-index: 2147483639");
+    // 抽屉打开时气泡抬到抽屉上沿之上；聊天室移动 drawer 打开时把气泡移出视口
+    expect(css).toContain(
+      "--dify-chatbot-bubble-button-bottom: calc(min(85dvh, 640px) + 0.5rem)",
+    );
+    expect(css).toContain(
+      'body:has([data-slot="chat-widget"][data-drawer-open="true"])',
+    );
+    expect(css).toContain("--dify-chatbot-bubble-button-bottom: -10rem");
   });
 });
