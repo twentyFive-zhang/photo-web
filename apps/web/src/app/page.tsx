@@ -95,10 +95,8 @@ async function LatestAlbums() {
 
   let albums: PublicAlbumSummary[] = [];
   try {
-    // 首页「最新专辑」只展示主租户（作者标识为 null，ADR 0008）
-    albums = (await fetchApi<PublicAlbumSummary[]>("/albums"))
-      .filter((album) => album.author === null)
-      .slice(0, 4);
+    // 首页「最新专辑」混排展示全部租户的公开专辑（按 publishedAt 倒序取前 4 个，ADR 0008）
+    albums = (await fetchApi<PublicAlbumSummary[]>("/albums")).slice(0, 4);
   } catch {
     // API 不可用时隐藏区块
     return null;
@@ -138,6 +136,7 @@ async function LatestAlbums() {
               </div>
               <p className="font-medium text-neutral-200">{album.title}</p>
               <p className="text-sm text-neutral-500">
+                {album.author ? `@${album.author} · ` : ""}
                 {album.photoCount} 张照片
               </p>
             </Link>
