@@ -1,6 +1,10 @@
 import "reflect-metadata";
 import { describe, expect, test } from "bun:test";
-import { BadRequestException, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from "@nestjs/common";
 import { publicAlbumSchema } from "@photo/shared";
 import { AlbumService } from "../album/album.service.js";
 import { FeaturedService } from "../featured/featured.service.js";
@@ -14,7 +18,7 @@ import { InviteService } from "./invite.service.js";
 /**
  * ADR 0008 跨租户隔离（服务层）：
  * 普通用户查询强制带 tenantId、跨租户按不存在（404）处理；
- * 超管全局视图且可按 tenantId 过滤但租户归属不变量不变（同租户加专辑、标签按租户隔离；精选不限租户但仅超管管理）。
+ * 超管全局视图且可按 tenantId 过滤但租户归属不变量不变（同租户加专辑、标签按租户隔离；精选不限租户，普通租户可把自己租户照片加入，排序/移出仅超管）。
  * 公开接口不按租户过滤并输出 author（主租户为 null）。
  */
 
@@ -739,7 +743,7 @@ describe("邀请码租户隔离（InviteService）", () => {
 });
 
 describe("精选不限租户（FeaturedService）", () => {
-  test("非主租户照片可入精选；不存在照片仍 404", async () => {
+  test("set：非主租户照片可入精选；不存在/重复照片仍 404", async () => {
     const prisma = {
       photo: {
         findMany: async (args: { where: { id: { in: string[] } } }) =>
@@ -760,6 +764,7 @@ describe("精选不限租户（FeaturedService）", () => {
     const service = new FeaturedService(prisma, storage);
 
     expect(await service.set({ photoIds: ["p-bob"] })).toEqual([]);
+    expect(await service.set({ photoIds: ["p-main"] })).toEqual([]);
     expect(await service.set({ photoIds: ["p-main", "p-bob"] })).toEqual([]);
     expect(await service.set({ photoIds: [] })).toEqual([]);
 
@@ -767,6 +772,77 @@ describe("精选不限租户（FeaturedService）", () => {
       NotFoundException,
     );
     await expect(service.set({ photoIds: ["p-bob", "p-bob"] })).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  test("add：普通租户仅本租户照片，超管任意；幂等追加末尾；不存在 404", async () => {
+    const photos = [
+      { id: "p-main", tenantId: "t-main" },
+      { id: "p-bob", tenantId: "t-bob" },
+      { id: "p-alice", tenantId: "t-alice" },
+    ];
+    const rows: { photoId: string; sortOrder: number }[] = [];
+    const prisma = {
+      photo: {
+        findUnique: async (args: { where: { id: string } }) =>
+          photos.find((photo) => photo.id === args.where.id) ?? null,
+      },
+      featuredPhoto: {
+        findMany: async () =>
+          [...rows]
+            .sort((a, b) => a.sortOrder - b.sortOrder)
+            .map((row) => ({
+              photoId: row.photoId,
+              sortOrder: row.sortOrder,
+              createdAt: new Date("2026-12-31T00:00:00.000Z"),
+              photo: {
+                id: row.photoId,
+                publicId: `pub-${row.photoId}`,
+                title: null,
+                renditions: [],
+              },
+            })),
+        create: async (args: {
+          data: { photoId: string; sortOrder: number };
+        }) => {
+          rows.push({ ...args.data });
+          return args.data;
+        },
+      },
+    } as unknown as PrismaService;
+    const service = new FeaturedService(prisma, storage);
+    const ids = (items: { photoId: string }[]) =>
+      items.map((item) => item.photoId);
+
+    // 普通租户加自己租户照片成功，追加到末尾
+    expect(ids(await service.add("p-alice", ALICE))).toEqual(["p-alice"]);
+    // 重复 add 幂等：不重复建行
+    expect(ids(await service.add("p-alice", ALICE))).toEqual(["p-alice"]);
+    expect(rows).toHaveLength(1);
+
+    // 普通租户加他人租户照片 → 403
+    await expect(service.add("p-bob", ALICE)).rejects.toThrow(
+      ForbiddenException,
+    );
+    await expect(service.add("p-bob", ALICE)).rejects.toThrow(
+      "只能把自己租户的照片加入精选",
+    );
+
+    // 超管可加任意租户照片，追加到末尾
+    expect(ids(await service.add("p-bob", SUPER))).toEqual([
+      "p-alice",
+      "p-bob",
+    ]);
+    expect(ids(await service.add("p-main", SUPER))).toEqual([
+      "p-alice",
+      "p-bob",
+      "p-main",
+    ]);
+    expect(rows.map((row) => row.sortOrder)).toEqual([0, 1, 2]);
+
+    // 照片不存在 → 404
+    await expect(service.add("p-missing", SUPER)).rejects.toThrow(
       NotFoundException,
     );
   });

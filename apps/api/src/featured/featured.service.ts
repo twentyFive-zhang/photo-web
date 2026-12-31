@@ -1,9 +1,15 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import type {
+  AuthUser,
   FeaturedItem,
   PublicFeaturedPhoto,
   SetFeaturedInput,
 } from "@photo/shared";
+import { Prisma } from "@prisma/client";
 import { toPhotoParallax } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
@@ -61,7 +67,7 @@ export class FeaturedService {
         throw new NotFoundException("存在不存在的照片");
       }
       // ADR 0008（2026-12-31 修订，JIANGLIUER-578）：精选可包含全部租户的照片；
-      // 精选管理仍仅超管（见 FeaturedController）
+      // 全量替换/重排/移出仍仅超管（见 FeaturedController）
     }
 
     await this.prisma.$transaction([
@@ -73,6 +79,55 @@ export class FeaturedService {
       ),
     ]);
 
+    return this.list();
+  }
+
+  /**
+   * 单张加入精选（追加到末尾，幂等）。仅需登录：普通租户只能加自己租户的
+   * 照片，超管可加任意租户；照片已在精选直接返回当前列表。
+   * 2026-12-31 修订，JIANGLIUER-578。
+   */
+  async add(
+    photoId: string,
+    actor: Pick<AuthUser, "tenantId" | "role">,
+  ): Promise<FeaturedItem[]> {
+    const photo = await this.prisma.photo.findUnique({
+      where: { id: photoId },
+      select: { id: true, tenantId: true },
+    });
+    if (!photo) {
+      throw new NotFoundException("照片不存在");
+    }
+    if (actor.role !== "super_admin" && photo.tenantId !== actor.tenantId) {
+      throw new ForbiddenException("只能把自己租户的照片加入精选");
+    }
+
+    const existing = await this.prisma.featuredPhoto.findMany({
+      orderBy: { sortOrder: "asc" },
+      select: { photoId: true, sortOrder: true },
+    });
+    if (existing.some((item) => item.photoId === photoId)) {
+      return this.list();
+    }
+    const maxSortOrder = existing.reduce(
+      (max, item) => Math.max(max, item.sortOrder),
+      -1,
+    );
+    try {
+      await this.prisma.featuredPhoto.create({
+        data: { photoId, sortOrder: maxSortOrder + 1 },
+      });
+    } catch (error) {
+      // 并发下 photoId 唯一约束冲突：按已存在处理（幂等）
+      if (
+        !(
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2002"
+        )
+      ) {
+        throw error;
+      }
+    }
     return this.list();
   }
 

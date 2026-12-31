@@ -296,8 +296,8 @@ function AlbumDetail({ albumId }: { albumId: string }) {
   const addFeaturedMutation = useMutation({
     mutationFn: (photoId: string) =>
       apiFetch("/admin/featured", {
-        method: "PUT",
-        body: JSON.stringify({ photoIds: [...featuredIds, photoId] }),
+        method: "POST",
+        body: JSON.stringify({ photoId }),
       }),
     onSuccess: () => {
       toast.success("已加入精选");
@@ -977,7 +977,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 >
                   <Crown size={12} />
                 </Button>
-                {isSuperAdmin && (
+                {(isSuperAdmin || photo.tenantId === user?.tenantId) && (
                   <Button
                     aria-label="入精选"
                     className="rounded border border-neutral-600"
