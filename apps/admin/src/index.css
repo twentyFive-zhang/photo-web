@@ -9,6 +9,10 @@
 
 :root {
   color-scheme: dark;
+  /* Dify 气泡贴右下角 1rem（JIANGLIUER-575）：与聊天室球 right-4（1rem）右缘对齐。
+   * 只写 CSS 变量，不写气泡按钮 id 字面量（它是 Dify 注入样式的清理判据，见文末注释）。 */
+  --dify-chatbot-bubble-button-bottom: 1rem;
+  --dify-chatbot-bubble-button-right: 1rem;
 }
 
 body {
@@ -25,17 +29,27 @@ body {
  * 桌面：24rem–36rem 之间按 34vw 缩放；≤640px：左右各留 1rem 占满。
  * 移动端宽度取 min(100vw - 2rem, 100% - 2rem)：100vw 含经典滚动条宽度，100% 按 ICB
  * （iframe 直接挂 body）排除滚动条，取小避免左缘被裁；若 Dify 未来把 iframe 嵌入其他定位容器需复验。
+ * 竖排让位（JIANGLIUER-575）：后台右下角 Dify 气泡贴角（bottom 1rem，48px 高），聊天室球在其上方
+ * （bottom 4.75rem），两面板都在两球上方展开。Dify 脚本算出的窗口 bottom 只到 4.75rem，会盖住聊天室球，
+ * 这里覆盖到 8.5rem（= 4.75rem + 48px 球 + 12px 间隙）与聊天面板底缘对齐；max-height 同步扣除
+ * 8.5rem + 1rem 顶部安全距，避免小屏顶部出屏（内联 style 无 !important，会被这些规则覆盖）。
  * 注意：不要在本文件写气泡按钮的 id（Dify 注入样式的清理判据），否则开发模式会误删后台样式。 */
 #dify-chatbot-bubble-window {
   width: clamp(24rem, 34vw, 36rem) !important;
   max-width: calc(100vw - 2rem) !important;
+  bottom: 8.5rem !important;
+  max-height: calc(100dvh - 8.5rem - 1rem) !important;
 }
 
-/* 展开态（embed 内联 width: 48%）：保持更大窗口，同时避免移动端 min-width:24rem 溢出 */
+/* 展开态（embed 内联 width: 48%）：保持更大窗口，同时避免移动端 min-width:24rem 溢出；
+ * 内联 min-height: 36.25rem 在短屏会压过 max-height 顶出顶部，故归零让 max-height 生效。 */
 #dify-chatbot-bubble-window[style*="width: 48%"] {
   width: clamp(24rem, 48vw, 40rem) !important;
   min-width: 0 !important;
   max-width: calc(100vw - 2rem) !important;
+  bottom: 8.5rem !important;
+  max-height: calc(100dvh - 8.5rem - 1rem) !important;
+  min-height: 0 !important;
 }
 
 @media (max-width: 640px) {
