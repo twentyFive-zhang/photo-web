@@ -89,7 +89,7 @@ export function AlbumsPage() {
               control={form.control}
               name="title"
               render={({ field }) => (
-                <FormItem className="flex-1">
+                <FormItem className="min-w-0 flex-1">
                   <FormControl>
                     <Input
                       maxLength={200}
@@ -113,10 +113,12 @@ export function AlbumsPage() {
           <p className="text-neutral-500">还没有专辑，先创建一个。</p>
         )}
 
-        <ul className="grid gap-3 sm:grid-cols-2">
+        {/* 显式 grid-cols-1（minmax(0,1fr)）：隐式 auto 列最小为 min-content，
+            长标题的 truncate 会把单列撑得比视口宽 */}
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {albumsQuery.data?.map((album) => (
             <li
-              className="group relative rounded-2xl border border-neutral-800 p-5 transition-colors hover:border-neutral-500"
+              className="group relative min-w-0 rounded-2xl border border-neutral-800 p-5 transition-colors hover:border-neutral-500"
               key={album.id}
             >
               {/* 拉伸链接：整卡可点跳详情；操作区浮在其上（relative z-10 抬升
@@ -130,7 +132,9 @@ export function AlbumsPage() {
                 to="/albums/$albumId"
               />
               <div className="pointer-events-none relative z-10 flex items-start justify-between gap-3">
-                <span className="truncate font-medium">{album.title}</span>
+                <span className="min-w-0 truncate font-medium">
+                  {album.title}
+                </span>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Badge
                     variant={
@@ -152,7 +156,7 @@ export function AlbumsPage() {
                   </Button>
                 </div>
               </div>
-              <p className="pointer-events-none mt-2 text-sm text-neutral-500">
+              <p className="pointer-events-none mt-2 break-words text-sm text-neutral-500">
                 {album.photoCount} 张照片 · {album.publicId}
                 {isSuperAdmin &&
                   ` · 所有者 ${displayNameOf(album.ownerNickname, album.ownerUsername)}`}
