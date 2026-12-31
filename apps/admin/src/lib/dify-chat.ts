@@ -15,6 +15,9 @@ export const DIFY_CHAT_ROUTE_SEGMENT = "chat";
 export const DIFY_BUBBLE_BUTTON_ID = "dify-chatbot-bubble-button";
 export const DIFY_BUBBLE_WINDOW_ID = "dify-chatbot-bubble-window";
 
+/** 移动端断点（JIANGLIUER-579）：与 embed.min.js 的 window.innerWidth <= 640 判断一致。 */
+export const DIFY_MOBILE_MEDIA_QUERY = "(max-width: 640px)";
+
 /** embed.min.js 在 head 里注入的 <style> 只含这条规则，据此识别并清理。 */
 const DIFY_STYLE_MARKER = `#${DIFY_BUBBLE_BUTTON_ID}`;
 
@@ -123,6 +126,56 @@ export function buildDifyChatConfig(
 
 export function difyEmbedScriptUrl(baseUrl: string): string {
   return `${baseUrl}/embed.min.js`;
+}
+
+/** isDifyChatWindowOpen 所需的最小 DOM 能力（单测替身即可满足）。 */
+export interface DifyWindowElementLookup {
+  getElementById(
+    id: string,
+  ): { getAttribute(name: string): string | null } | null;
+}
+
+/**
+ * Dify 悬浮窗口是否展开：节点存在且内联 style 未含 `display: none`
+ * （与 index.css 遮罩规则的 `:not([style*="display: none"])` 判据一致）。
+ */
+export function isDifyChatWindowOpen(doc: DifyWindowElementLookup): boolean {
+  const bubbleWindow = doc.getElementById(DIFY_BUBBLE_WINDOW_ID);
+  if (!bubbleWindow) {
+    return false;
+  }
+  const style = bubbleWindow.getAttribute("style") ?? "";
+  return !style.includes("display: none");
+}
+
+/**
+ * 移动端 Dify 抽屉点遮罩关闭（JIANGLIUER-579）：遮罩是 index.css 的 `body::after` 伪元素，
+ * 命中测试归到 body（点击 target 为 body）。仅当视口 ≤640px、Dify 窗口展开且点击落在
+ * body（遮罩）上时，触发 Dify 气泡按钮收回抽屉；气泡按钮自身在遮罩之上，点它不误判。
+ */
+export function installDifyMobileBackdropDismiss(
+  win: Pick<Window, "matchMedia">,
+  doc: Pick<
+    Document,
+    "addEventListener" | "removeEventListener" | "getElementById" | "body"
+  >,
+): () => void {
+  const handleClick = (event: MouseEvent) => {
+    if (!win.matchMedia(DIFY_MOBILE_MEDIA_QUERY).matches) {
+      return;
+    }
+    if (event.target !== doc.body) {
+      return;
+    }
+    if (!isDifyChatWindowOpen(doc)) {
+      return;
+    }
+    doc.getElementById(DIFY_BUBBLE_BUTTON_ID)?.click();
+  };
+  doc.addEventListener("click", handleClick);
+  return () => {
+    doc.removeEventListener("click", handleClick);
+  };
 }
 
 function isDifyInjectedStyle(style: HTMLStyleElement): boolean {

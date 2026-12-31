@@ -159,10 +159,15 @@ export {
   validateChatNickname,
 } from "./chat.js";
 export type {
+  AddFeaturedInput,
   FeaturedItem,
   SetFeaturedInput,
 } from "./featured.js";
-export { featuredItemSchema, setFeaturedInputSchema } from "./featured.js";
+export {
+  addFeaturedInputSchema,
+  featuredItemSchema,
+  setFeaturedInputSchema,
+} from "./featured.js";
 export type { ApiHealth } from "./health.js";
 export { API_PREFIX, apiHealthSchema, SITE_NAME } from "./health.js";
 export type {

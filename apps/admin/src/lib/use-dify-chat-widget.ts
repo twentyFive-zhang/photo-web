@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import {
   createBrowserDifyChatDom,
   createDifyChatController,
+  installDifyMobileBackdropDismiss,
 } from "./dify-chat";
 
 // 模块级单例：同一页面生命周期内跨 AdminShell 重挂载（SPA 路由切换）复用，
@@ -43,6 +44,9 @@ export function useDifyChatWidget(
     }
     controller.mount(username, nickname);
   }, [username, nickname]);
+
+  // 移动端 Dify 抽屉（index.css 的 body::after 遮罩）点遮罩关闭（JIANGLIUER-579）。
+  useEffect(() => installDifyMobileBackdropDismiss(window, document), []);
 }
 
 /** 清理气泡 DOM、注入的 <style>、脚本标签与 window.difyChatbotConfig。 */
