@@ -4,6 +4,7 @@ import {
 } from "@asteasolutions/zod-to-openapi";
 import {
   addAlbumPhotosInputSchema,
+  addFeaturedInputSchema,
   albumSchema,
   apiHealthSchema,
   baiduConnectionStatusSchema,
@@ -375,14 +376,27 @@ export function buildOpenApiDocument(): OpenApiDocument {
   registry.registerPath({
     method: "get",
     path: "/api/admin/featured",
-    summary: "精选列表（人工排序）",
+    summary: "精选列表（人工排序；登录用户可读）",
     tags: ["featured"],
     responses: ok(z.array(featuredItem), "精选列表"),
   });
   registry.registerPath({
+    method: "post",
+    path: "/api/admin/featured",
+    summary:
+      "单张加入精选（登录用户可把自己租户的照片加入，超管可加任意租户；幂等追加到末尾）",
+    tags: ["featured"],
+    request: { body: { content: json(addFeaturedInputSchema) } },
+    responses: {
+      ...ok(z.array(featuredItem), "加入后的精选列表"),
+      403: { description: "只能把自己租户的照片加入精选" },
+      404: { description: "照片不存在" },
+    },
+  });
+  registry.registerPath({
     method: "put",
     path: "/api/admin/featured",
-    summary: "全量替换精选列表（空数组 = 清空）",
+    summary: "全量替换精选列表（空数组 = 清空；仅超管）",
     tags: ["featured"],
     request: { body: { content: json(setFeaturedInputSchema) } },
     responses: ok(z.array(featuredItem), "替换后的精选列表"),
@@ -390,7 +404,7 @@ export function buildOpenApiDocument(): OpenApiDocument {
   registry.registerPath({
     method: "delete",
     path: "/api/admin/featured/{photoId}",
-    summary: "从精选移除一张照片",
+    summary: "从精选移除一张照片（仅超管）",
     tags: ["featured"],
     request: { params: z.object({ photoId: z.string() }) },
     responses: { ...noContent(), 404: { description: "不在精选中" } },

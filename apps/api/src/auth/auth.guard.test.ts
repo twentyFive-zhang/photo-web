@@ -387,9 +387,8 @@ describe("装饰器元数据（ADR 0008 路由白名单与角色约束）", () =
     ).toBeUndefined();
   });
 
-  test("超管专属：featured / settings / baidu / netdisk / import / users 控制器整体；照片重建与深度重算单路由", () => {
+  test("超管专属：settings / baidu / netdisk / import / users 控制器整体；featured 全量替换与移出、照片重建与深度重算单路由", () => {
     for (const controller of [
-      FeaturedController,
       SettingsController,
       BaiduController,
       NetdiskController,
@@ -398,6 +397,22 @@ describe("装饰器元数据（ADR 0008 路由白名单与角色约束）", () =
     ]) {
       expect(Reflect.getMetadata(SUPER_ADMIN_KEY, controller)).toBe(true);
     }
+    // featured：只有全量替换/重排（set）与移出（remove）仅超管；列表（list）与单张加入（add）对所有登录用户开放（JIANGLIUER-578）
+    expect(
+      Reflect.getMetadata(SUPER_ADMIN_KEY, FeaturedController.prototype.set),
+    ).toBe(true);
+    expect(
+      Reflect.getMetadata(SUPER_ADMIN_KEY, FeaturedController.prototype.remove),
+    ).toBe(true);
+    expect(
+      Reflect.getMetadata(SUPER_ADMIN_KEY, FeaturedController.prototype.list),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(SUPER_ADMIN_KEY, FeaturedController.prototype.add),
+    ).toBeUndefined();
+    expect(
+      Reflect.getMetadata(SUPER_ADMIN_KEY, FeaturedController),
+    ).toBeUndefined();
     expect(
       Reflect.getMetadata(
         SUPER_ADMIN_KEY,
