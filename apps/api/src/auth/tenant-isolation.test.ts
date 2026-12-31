@@ -14,7 +14,7 @@ import { InviteService } from "./invite.service.js";
 /**
  * ADR 0008 跨租户隔离（服务层）：
  * 普通用户查询强制带 tenantId、跨租户按不存在（404）处理；
- * 超管全局视图且可按 tenantId 过滤但租户归属不变量不变（同租户加专辑、精选仅主租户、标签按租户隔离）。
+ * 超管全局视图且可按 tenantId 过滤但租户归属不变量不变（同租户加专辑、标签按租户隔离；精选不限租户但仅超管管理）。
  * 公开接口不按租户过滤并输出 author（主租户为 null）。
  */
 
@@ -738,19 +738,17 @@ describe("邀请码租户隔离（InviteService）", () => {
   });
 });
 
-describe("精选仅主租户照片（FeaturedService）", () => {
-  test("非主租户照片入精选 → 400；主租户照片通过", async () => {
+describe("精选不限租户（FeaturedService）", () => {
+  test("非主租户照片可入精选；不存在照片仍 404", async () => {
     const prisma = {
-      tenant: {
-        findUnique: async () => ({ id: "t-main", name: "admin" }),
-      },
       photo: {
         findMany: async (args: { where: { id: { in: string[] } } }) =>
-          args.where.id.in.map((id) =>
-            id === "p-main"
-              ? { id, tenantId: "t-main" }
-              : { id, tenantId: "t-bob" },
-          ),
+          args.where.id.in
+            .filter((id) => id === "p-main" || id === "p-bob")
+            .map((id) => ({
+              id,
+              tenantId: id === "p-main" ? "t-main" : "t-bob",
+            })),
       },
       featuredPhoto: {
         deleteMany: async () => ({ count: 0 }),
@@ -761,14 +759,15 @@ describe("精选仅主租户照片（FeaturedService）", () => {
     } as unknown as PrismaService;
     const service = new FeaturedService(prisma, storage);
 
-    await expect(service.set({ photoIds: ["p-bob"] })).rejects.toThrow(
-      BadRequestException,
-    );
-    await expect(service.set({ photoIds: ["p-bob"] })).rejects.toThrow(
-      "精选只能选择主租户的照片",
-    );
-
-    expect(await service.set({ photoIds: ["p-main"] })).toEqual([]);
+    expect(await service.set({ photoIds: ["p-bob"] })).toEqual([]);
+    expect(await service.set({ photoIds: ["p-main", "p-bob"] })).toEqual([]);
     expect(await service.set({ photoIds: [] })).toEqual([]);
+
+    await expect(service.set({ photoIds: ["p-missing"] })).rejects.toThrow(
+      NotFoundException,
+    );
+    await expect(service.set({ photoIds: ["p-bob", "p-bob"] })).rejects.toThrow(
+      NotFoundException,
+    );
   });
 });
