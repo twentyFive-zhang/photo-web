@@ -1,14 +1,9 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { Injectable, NotFoundException } from "@nestjs/common";
 import type {
   FeaturedItem,
   PublicFeaturedPhoto,
   SetFeaturedInput,
 } from "@photo/shared";
-import { getMainTenantId } from "../auth/tenant.util.js";
 import { toPhotoParallax } from "../parallax/parallax.mapper.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs the runtime import for constructor metadata
 import { PrismaService } from "../prisma/prisma.service.js";
@@ -60,16 +55,13 @@ export class FeaturedService {
     if (uniqueIds.length > 0) {
       const photos = await this.prisma.photo.findMany({
         where: { id: { in: uniqueIds } },
-        select: { id: true, tenantId: true },
+        select: { id: true },
       });
       if (photos.length !== uniqueIds.length) {
         throw new NotFoundException("存在不存在的照片");
       }
-      // ADR 0008：精选只从主租户照片里选（租户照片不进入公开首页）
-      const mainTenantId = await getMainTenantId(this.prisma);
-      if (photos.some((photo) => photo.tenantId !== mainTenantId)) {
-        throw new BadRequestException("精选只能选择主租户的照片");
-      }
+      // ADR 0008（2026-12-31 修订，JIANGLIUER-578）：精选可包含全部租户的照片；
+      // 精选管理仍仅超管（见 FeaturedController）
     }
 
     await this.prisma.$transaction([

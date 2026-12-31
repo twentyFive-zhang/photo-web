@@ -977,7 +977,7 @@ function AlbumDetail({ albumId }: { albumId: string }) {
                 >
                   <Crown size={12} />
                 </Button>
-                {isSuperAdmin && photo.tenantId === user?.tenantId && (
+                {isSuperAdmin && (
                   <Button
                     aria-label="入精选"
                     className="rounded border border-neutral-600"

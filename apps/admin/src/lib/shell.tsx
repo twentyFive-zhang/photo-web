@@ -37,6 +37,15 @@ const NAV_LINK_CLASS =
   "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-400 transition-colors hover:text-white data-[status=active]:bg-neutral-800 data-[status=active]:text-neutral-100 data-[status=active]:hover:text-neutral-100";
 
 /**
+ * 后台右下角两个悬浮球竖排（JIANGLIUER-575）：Dify 气泡贴角（bottom 1rem + 48px 高），
+ * 聊天室球在其上方留 12px 间隙 → 聊天室球距底 = 1rem + 48px + 12px = 76px。
+ * ChatWidget 默认 bottom-5（20px），故额外抬高 56px；右缘统一 1rem——ChatWidget 用
+ * `sm:right-4` 覆盖自带的 `sm:right-6`，Dify 气泡靠 index.css 的
+ * `--dify-chatbot-bubble-button-right: 1rem`。
+ */
+const CHAT_WIDGET_BOTTOM_OFFSET_PX = 56;
+
+/**
  * 后台页骨架：顶部导航（按角色显示，ADR 0008）。
  * 超管：专辑 / 照片库 / 精选 / 网盘 / 用户管理 / 站点设置 / 邀请码 / 修改密码；
  * 普通租户：专辑 / 邀请码 / 修改密码。右侧当前显示名（昵称优先，点击进「个人资料」）+ 退出。
@@ -63,8 +72,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
     void navigate({ to: "/login" });
   }
 
+  // pb-36（144px）为主内容底部安全间距：两悬浮球竖排约占右下 124px（76 + 48），
+  // 滚动到底时最后一个可交互元素不被遮挡；padding 计入 min-h-dvh（border-box），短页不产生滚动条。
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-dvh flex-col pb-36">
       <header className="shrink-0 border-b border-neutral-800">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-8 sm:py-4">
           <nav className="-mx-2.5 flex flex-wrap items-center gap-0.5 sm:gap-1">
@@ -139,13 +150,15 @@ export function AdminShell({ children }: { children: ReactNode }) {
       {user && (
         <ChatWidget
           apiBase=""
+          bottomOffset={CHAT_WIDGET_BOTTOM_OFFSET_PX}
+          className="sm:right-4"
           identity={{
             kind: "user",
             userId: user.id,
             displayName: displayNameOf(user.nickname, user.username),
             canModerate: isSuperAdmin,
           }}
-          position="bottom-left"
+          position="bottom-right"
           room="admin"
         />
       )}

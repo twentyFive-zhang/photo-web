@@ -81,6 +81,11 @@ export interface ChatWidgetProps {
   position?: "bottom-right" | "bottom-left";
   title?: string;
   className?: string;
+  /**
+   * 根容器在默认贴底（20px）之上再抬高的像素数，供宿主在下方竖排其他悬浮球时让位（如后台给
+   * Dify 气泡让位）。聊天面板最大高度同步扣除该偏移，保证小屏顶部不出屏。
+   */
+  bottomOffset?: number;
   /** 高级覆盖：直接指定 WS 地址（默认由 apiBase 推导）。 */
   wsUrl?: string;
   /** 测试：注入 WebSocket 构造器。 */
@@ -110,6 +115,7 @@ export function ChatWidget({
   position = "bottom-right",
   title,
   className,
+  bottomOffset = 0,
   wsUrl,
   createSocket,
 }: ChatWidgetProps) {
@@ -632,14 +638,17 @@ export function ChatWidget({
     position === "bottom-left"
       ? "left-4 items-start sm:left-6"
       : "right-4 items-end sm:right-6";
+  // 默认根容器 bottom-5（20px）；面板高度上限 100dvh - 6rem（96px）=
+  // 默认底距 20 + 气泡 48（size-12）+ 间距 12（gap-3）+ 顶部安全 16。
+  const extraBottomPx =
+    Number.isFinite(bottomOffset) && bottomOffset > 0 ? bottomOffset : 0;
+  const rootBottomPx = 20 + extraBottomPx;
+  const panelHeight = `min(560px, calc(100dvh - ${96 + extraBottomPx}px))`;
 
   return (
     <div
-      className={cn(
-        "fixed bottom-5 z-40 flex flex-col gap-3",
-        sideClass,
-        className,
-      )}
+      className={cn("fixed z-40 flex flex-col gap-3", sideClass, className)}
+      style={{ bottom: `${rootBottomPx}px` }}
       data-position={position}
       data-room={room}
       data-slot="chat-widget"
@@ -647,7 +656,8 @@ export function ChatWidget({
       {open && (
         <section
           aria-label={heading}
-          className="relative flex h-[min(560px,calc(100dvh-6rem))] w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl"
+          className="relative flex w-[min(380px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-neutral-800 bg-neutral-950 text-neutral-100 shadow-2xl"
+          style={{ height: panelHeight }}
         >
           {botToast && (
             <div

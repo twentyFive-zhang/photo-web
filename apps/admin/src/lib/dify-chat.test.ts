@@ -559,4 +559,16 @@ describe("admin index.css", () => {
     const css = await Bun.file(new URL("../index.css", import.meta.url)).text();
     expect(css).not.toContain(`#${DIFY_BUBBLE_BUTTON_ID}`);
   });
+
+  test("悬浮球竖排定位：气泡变量与窗口让位/顶部安全高度规则", async () => {
+    const css = await Bun.file(new URL("../index.css", import.meta.url)).text();
+    // 气泡贴右下 1rem，与聊天室球 right-4 右缘对齐（只写变量名，不写按钮 id 字面量）
+    expect(css).toContain("--dify-chatbot-bubble-button-bottom: 1rem");
+    expect(css).toContain("--dify-chatbot-bubble-button-right: 1rem");
+    // 窗口底缘抬到聊天室球上方（8.5rem），并限制高度避免小屏顶部出屏
+    expect(css).toContain("bottom: 8.5rem !important");
+    expect(css).toContain(
+      "max-height: calc(100dvh - 8.5rem - 1rem) !important",
+    );
+  });
 });
